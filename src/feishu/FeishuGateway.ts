@@ -762,7 +762,7 @@ export class LarkLongConnectionGateway implements FeishuGateway {
   async isGroupBotPresent(chatId: string): Promise<boolean> {
     const currentBot = await this.cardKitRequest({
       url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/is_in_chat`, method: 'GET', data: undefined,
-    });
+    }, this.sensitiveClient);
     return currentBot.is_in_chat === true;
   }
 
@@ -776,7 +776,7 @@ export class LarkLongConnectionGateway implements FeishuGateway {
     for (let page = 0; page < 200; page++) {
       const query = new URLSearchParams({ member_id_type: 'open_id', page_size: '100' });
       if (token) query.set('page_token', token);
-      const data = await this.cardKitRequest({ url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?${query.toString()}`, method: 'GET', data: undefined });
+      const data = await this.cardKitRequest({ url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?${query.toString()}`, method: 'GET', data: undefined }, this.sensitiveClient);
       if (Array.isArray(data.items) && data.items.some((item) => isRecord(item) && item.member_id === userId)) return true;
       if (data.has_more !== true || typeof data.page_token !== 'string' || seen.has(data.page_token)) return false;
       token = data.page_token; seen.add(token);

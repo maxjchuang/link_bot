@@ -218,6 +218,17 @@ function createGatewayHarness(options: {
 }
 
 describe('LarkLongConnectionGateway', () => {
+  it('uses the quiet client for membership checks, including failures', async () => {
+    const h=createGatewayHarness();
+    const request=vi.fn(async payload=>payload.url.endsWith('/members/is_in_chat')
+      ? {code:0,data:{is_in_chat:true}} : {code:0,data:{items:[{member_id:'ou_member'}],has_more:false}});
+    Object.defineProperty(h.gateway,'sensitiveClient',{value:{request}});
+    expect(await h.gateway.verifyGroupServiceContext('oc_group','ou_member')).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);expect(h.request).not.toHaveBeenCalled();
+    request.mockRejectedValueOnce(new Error('membership unavailable'));
+    await expect(h.gateway.isGroupBotPresent('oc_group')).rejects.toThrow();
+    expect(h.request).not.toHaveBeenCalled();
+  });
   it('verifies the current bot and requesting member without requiring owner membership', async () => {
     const h = createGatewayHarness();
     let botPresent = true;
