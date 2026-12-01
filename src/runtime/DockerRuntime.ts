@@ -244,7 +244,12 @@ export class DockerRuntime {
   }
 
   async stop(runtime: DockerTaskRuntime, timeoutSeconds = 20): Promise<void> {
-    await this.runner.run(['stop', '--time', String(timeoutSeconds), runtime.containerName]);
+    try {
+      await this.runner.run(['stop', '--time', String(timeoutSeconds), runtime.containerName]);
+    } catch (error) {
+      // A missing old container is already stopped; inspection errors still fail closed.
+      if (!isDockerNotFound(error) || await this.observeForCleanup(runtime) !== 'missing') throw error;
+    }
     await rm(runtime.socketPath, { force: true });
   }
 

@@ -40,6 +40,24 @@ import {createHash} from 'node:crypto';
 import {resolveAgentExecutionIdentity} from '../../src/security/AgentExecutionIdentity.js';
 
 describe('TaskPlatformService', () => {
+  it.each(['archived', 'warm'] as const)('preserves an idle pinned legacy %s task during startup quarantine', async (state) => {
+    const h = await createHarness();
+    let taskId: string | undefined;
+    try {
+      ({taskId} = await h.service.createTask({userId: 'ou_owner', chatId: 'oc_private', chatType: 'private', projectId: h.config.projects[0].id}));
+      h.store.updateTask(taskId, task => ({...task, runtimeState: state, activeTurnId: undefined, pinned: true}));
+      const before = h.store.getTask(taskId);
+      h.config.personalAgent = {enabled: true, ownerUserId: 'ou_owner'};
+      const stop = vi.spyOn(h.backend, 'stopTask');
+      const persistedStop = vi.fn(async () => {throw new Error('old container does not exist');});
+      h.service.setPersistedTaskStopper(persistedStop);
+      expect(await h.service.reconcilePersonalAgentWork()).toContain(taskId);
+      expect(h.store.getTask(taskId)).toEqual(before);
+      expect(stop).not.toHaveBeenCalled();
+      expect(persistedStop).not.toHaveBeenCalled();
+      expect(h.provisioner.delete).not.toHaveBeenCalled();
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
   it('persists a group epoch revocation when only the master switch is turned off', async () => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     let taskId: string | undefined;
@@ -125,6 +143,7 @@ describe('TaskPlatformService', () => {
         expect(h.store.getTask(taskId!)?.activeTurnId).toBeUndefined();
       });
       h.service.setPersistedTaskStopper(stopPersisted);
+      h.store.updateTask(taskId, current => ({...current, pinned: true}));
       const agentId = `agent_${createHash('sha256').update(h.config.feishu.appId).digest('hex').slice(0,24)}`;
       h.store.applyGroupServiceTransition({agentId, chatId: 'oc_agent_test', ownerUserId: 'ou_owner',
         status: 'revoked', eventId: 'revoke-work', occurredAt: 2000, source: 'owner', expectedVersion: 1, updatedAt: 'now'});
@@ -132,6 +151,7 @@ describe('TaskPlatformService', () => {
       expect(stopPersisted).toHaveBeenCalledOnce();
       expect(h.store.getTurn(turn.id)).toMatchObject({state: 'interrupted', failure: 'personal_agent_work_revoked'});
       expect(h.store.getTask(taskId)?.runtimeState).toBe('warm');
+      expect(h.store.getTask(taskId)?.pinned).toBe(true);
       expect(h.store.getTask(taskId)?.activeTurnId).toBeUndefined();
       h.config.personalAgent = {enabled: false};
       const resume = vi.spyOn(h.backend, 'resumeTask');
@@ -154,6 +174,25 @@ describe('TaskPlatformService', () => {
       expect(h.store.getTask(taskId)?.activeTurnId).toBeUndefined();
       expect(h.store.listTurnsByTask(taskId)[0].state).toBe('interrupted');
       expect(h.provisioner.delete).not.toHaveBeenCalled();
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('cancels pending work without unarchiving or unpinning its legacy task', async () => {
+    const h = await createHarness();
+    let taskId: string | undefined;
+    try {
+      ({taskId} = await h.service.createTask({userId: 'ou_owner', chatId: 'oc_private', chatType: 'private',
+        projectId: h.config.projects[0].id}));
+      await h.service.send({userId: 'ou_owner', chatId: 'oc_private', chatType: 'private', text: 'old pending work'});
+      const turn = h.store.listTurnsByTask(taskId)[0];
+      h.store.updateTask(taskId, task => ({...task, runtimeState: 'archived', pinned: true, archiveReason: 'explicit'}));
+      h.config.personalAgent = {enabled: true, ownerUserId: 'ou_owner'};
+      const stop = vi.fn(async () => {});
+      h.service.setPersistedTaskStopper(stop);
+      await h.service.reconcilePersonalAgentWork();
+      expect(h.store.getTurn(turn.id)?.state).toBe('interrupted');
+      expect(h.store.getTask(taskId)).toMatchObject({runtimeState: 'archived', pinned: true, archiveReason: 'explicit'});
+      expect(h.store.getTask(taskId)?.activeTurnId).toBeUndefined();
+      expect(stop).toHaveBeenCalledOnce();
     } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
   });
   it('accepts owner authorization only from its original private card, not group/requester callbacks', async () => {

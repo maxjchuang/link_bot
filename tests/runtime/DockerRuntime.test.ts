@@ -226,6 +226,26 @@ describe('DockerRuntime', () => {
     expect(runner.calls.some((args) => args[0] === 'rm')).toBe(false);
   });
 
+  it('accepts a missing container on stop only after confirming its absence', async () => {
+    const runner = new RecordingDockerRunner();
+    const docker = new DockerRuntime(config('/tmp/link-bot-stop-test'), runner);
+    const runtime = docker.describe('task_missing');
+    runner.failures.set(`stop --time 20 ${runtime.containerName}`, 'No such container');
+    runner.failures.set(`inspect --format {{.State.Running}} ${runtime.containerName}`, 'No such container');
+    await expect(docker.stop(runtime)).resolves.toBeUndefined();
+    expect(runner.calls.some(args => args[0] === 'volume' || args[0] === 'rm')).toBe(false);
+    runner.failures.set(`inspect --format {{.State.Running}} ${runtime.containerName}`, 'permission denied');
+    await expect(docker.stop(runtime)).rejects.toThrow('permission denied');
+  });
+
+  it.each(['Cannot connect to Docker daemon', 'permission denied', 'request timed out'])('does not hide stop errors: %s', async (error) => {
+    const runner = new RecordingDockerRunner();
+    const docker = new DockerRuntime(config('/tmp/link-bot-stop-test'), runner);
+    const runtime = docker.describe('task_stop_error');
+    runner.failures.set(`stop --time 20 ${runtime.containerName}`, error);
+    await expect(docker.stop(runtime)).rejects.toThrow(error);
+  });
+
   it('removes only the named task container, volumes, and socket directory on explicit deletion', async () => {
     const root = await createTmpDir();
     const runner = new RecordingDockerRunner();

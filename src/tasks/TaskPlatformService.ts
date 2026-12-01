@@ -215,23 +215,28 @@ export class TaskPlatformService implements TaskControlOperations {
         for (const turn of turns) await this.verifyResumablePersonalWork(task, turn);
       } catch {invalid = true;}
       if (!invalid) continue;
+      const needsStop = turns.length > 0 || Boolean(task.activeTurnId)
+        || ['hot', 'warming', 'provisioning', 'failed'].includes(task.runtimeState);
       // Persist the stop decision before any network call. Do not delete user workspaces.
       const now = this.clock().toISOString();
       this.store.db.transaction(() => {
         for (const turn of turns) this.store.updateTurn(turn.id, current => ({...current,
           state: 'interrupted', failure: 'personal_agent_work_revoked', completedAt: now, updatedAt: now}));
         this.store.invalidateAppServerRequests(task.id, Number.MAX_SAFE_INTEGER);
-        this.store.updateTask(task.id, current => ({...current, activeTurnId: undefined,
-          runtimeState: 'warm', pinned: false, updatedAt: now}));
+        if (needsStop) this.store.updateTask(task.id, current => ({...current, activeTurnId: undefined,
+          runtimeState: current.runtimeState === 'archived' ? 'archived' : 'warm', updatedAt: now}));
         this.store.releaseTaskLeases(task.id);
       }).immediate();
       for (const turn of turns) this.resources?.releaseActiveTurn(turn.id);
       try {
-        await this.backend.stopTask(task.id);
-        await this.persistedTaskStopper?.(task);
+        if (needsStop) {
+          await this.backend.stopTask(task.id);
+          await this.persistedTaskStopper?.(task);
+        }
       } catch (error) {
         this.audit('personal_agent.stop_failed', {taskId: task.id, error: safeError(error)});
-        this.store.updateTask(task.id, current => ({...current, runtimeState: 'failed', updatedAt: this.clock().toISOString()}));
+        if (task.runtimeState !== 'archived') this.store.updateTask(task.id, current => ({...current,
+          runtimeState: 'failed', updatedAt: this.clock().toISOString()}));
         throw new Error('Revocation is persisted, but the old task process could not be confirmed stopped.');
       }
       this.audit('personal_agent.work_revoked', {taskId: task.id, turnIds: turns.map(turn => turn.id)});
