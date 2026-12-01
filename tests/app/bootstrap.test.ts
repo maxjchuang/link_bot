@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { bootstrap } from '../../src/index.js';
-import type { FeishuGateway } from '../../src/feishu/FeishuGateway.js';
+import type { FeishuGateway, FeishuIncomingMessage } from '../../src/feishu/FeishuGateway.js';
 import type { TaskPlatformApplication } from '../../src/app/createTaskPlatform.js';
 import { FileStateStore } from '../../src/state/FileStateStore.js';
 import { sampleConfig } from '../helpers/fakes.js';
 import { createTmpDir } from '../helpers/tmp.js';
+import {SqliteStateStore} from '../../src/state/SqliteStateStore.js';
+import {PersonalAgentAdmission} from '../../src/security/PersonalAgentAdmission.js';
+import {agentIdForApp} from '../../src/security/AgentExecutionIdentity.js';
+import {ConversationTaskService} from '../../src/tasks/ConversationTaskService.js';
 
 vi.mock('../../src/codex/CodexHome.js', () => ({
   initializeProjectCodexHome: vi.fn(async ({ projectRoot }: { projectRoot: string }) => ({ codexHome: `${projectRoot}/auth`, configToml: 'existing' })),
@@ -29,7 +33,7 @@ async function harness() {
     }),
     sendRenderedMessageToTarget: vi.fn(), updateMessageCard: vi.fn(),
   } as unknown as FeishuGateway;
-  const controller = { handleMessage: vi.fn(async () => ({ text: 'handled by App Server' })), handleCardAction: vi.fn(async () => ({ text: 'card handled' })) };
+  const controller = { handleMessage: vi.fn(async (_message: FeishuIncomingMessage) => ({ text: 'handled by App Server' })), handleCardAction: vi.fn(async () => ({ text: 'card handled' })) };
   const platform = {
     controller, store: new FileStateStore(root),
     healthCheck: vi.fn(async () => ({ ok: true as const })),
@@ -47,6 +51,32 @@ async function harness() {
 }
 
 describe('App Server-only startup', () => {
+  it('routes owner and member requests in previously unconfigured groups through the same owner identity', async () => {
+    const h = await harness(), store = new SqliteStateStore(':memory:');
+    try {
+      h.config.personalAgent = {enabled:true,ownerUserId:'ou_1'};
+      h.config.allowedUsers=['ou_1'];h.config.restrictUsers=true;
+      h.config.restrictChatIds=false;
+      const admission=new PersonalAgentAdmission(h.config,store,async()=>true);
+      const conversations=new ConversationTaskService(store,undefined,{agentId:agentIdForApp(h.config.feishu.appId),ownerUserId:'ou_1'});
+      h.platform.admitPersonalMessage=async message=>{
+        const actor=await admission.admit(message);return actor?{...message,...actor}:undefined;
+      };
+      const taskIds:string[]=[];
+      h.controller.handleMessage.mockImplementation(async message=>{
+        const result=await conversations.getOrCreate({...message,mode:'chat',runtimeMode:'user-sandbox'});
+        expect(result.task.ownerUserId).toBe('ou_1');taskIds.push(result.task.id);
+        return {text:'handled by App Server'};
+      });
+      await bootstrap(h.dependencies);
+      for(const [userId,chatId] of [['ou_1','oc_existing_owner_group'],['ou_other','oc_existing_owner_group'],['ou_other','oc_another_group']]){
+        await h.message({userId,chatId,chatType:'group',messageId:`msg-${userId}-${chatId}`,wasMentioned:true,text:'ordinary work'});
+      }
+      expect(h.controller.handleMessage).toHaveBeenCalledTimes(3);
+      expect(taskIds[0]).toBe(taskIds[1]);expect(taskIds[2]).not.toBe(taskIds[0]);
+      expect(h.config.allowedUsers).toEqual(['ou_1']);
+    } finally {store.close();}
+  });
   it('rechecks the original group grant before returning a direct personal-agent reply', async () => {
     const h = await harness();
     h.config.personalAgent = {enabled: true, ownerUserId: 'ou_1'};

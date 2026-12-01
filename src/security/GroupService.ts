@@ -1,6 +1,7 @@
 import type {SqliteStateStore} from '../state/SqliteStateStore.js';
 import type {GroupLifecycleEvent, GroupServiceRecord} from './GroupServiceTypes.js';
 import type {FeishuIncomingMessage} from '../feishu/FeishuGateway.js';
+import {groupDisabledByOwner} from './GroupServiceTypes.js';
 
 /** Maintains facts only. It does not bypass global admission or open group access. */
 export class GroupService {
@@ -8,7 +9,7 @@ export class GroupService {
     store: SqliteStateStore;
     agentId: string;
     ownerUserId: string;
-    /** Fresh verification of BOTH owner membership and bot presence in this group. */
+    /** Fresh bot presence; owner authority comes from the authenticated private command. */
     verifyGroup: (chatId: string, ownerUserId: string) => Promise<boolean>;
     clock?: () => Date;
   }) {}
@@ -41,15 +42,16 @@ export class GroupService {
     if (!event.eventId || !event.chatId || !Number.isSafeInteger(event.occurredAt) || event.occurredAt <= 0
       || !['added', 'removed'].includes(event.kind)) throw new Error('Invalid group lifecycle event.');
     const before = this.get(event.chatId);
-    let status: GroupServiceRecord['status'] = event.kind === 'removed' ? 'revoked' : 'pending';
-    if (event.kind === 'added' && event.operatorUserId === this.deps.ownerUserId) {
+    const disabledByOwner = groupDisabledByOwner(before);
+    let status: GroupServiceRecord['status'] = event.kind === 'removed' || disabledByOwner ? 'revoked' : 'pending';
+    if (!disabledByOwner && event.kind === 'added' && event.operatorUserId === this.deps.ownerUserId) {
       try {if (await this.deps.verifyGroup(event.chatId, this.deps.ownerUserId)) status = 'enabled';}
       catch { /* Identity queries fail closed; pending is not an admission grant. */ }
     }
     return this.deps.store.applyGroupServiceTransition({
       agentId: this.deps.agentId, chatId: event.chatId, ownerUserId: this.deps.ownerUserId,
       status, eventId: `platform:${event.eventId}`, occurredAt: event.occurredAt,
-      source: 'lifecycle', expectedVersion: before?.version ?? 0, updatedAt: this.now().toISOString(),
+      source: 'lifecycle', disabledByOwner, expectedVersion: before?.version ?? 0, updatedAt: this.now().toISOString(),
     });
   }
 
@@ -63,7 +65,7 @@ export class GroupService {
     }
     return this.deps.store.applyGroupServiceTransition({
       agentId: this.deps.agentId, chatId: input.chatId, ownerUserId: this.deps.ownerUserId,
-      status: input.enable ? 'enabled' : 'revoked', eventId: `command:${input.commandId}`,
+      status: input.enable ? 'enabled' : 'revoked', disabledByOwner: !input.enable, eventId: `command:${input.commandId}`,
       occurredAt: Math.max(this.now().getTime(), before?.occurredAt ?? 0), source: 'owner',
       expectedVersion: before?.version ?? 0, updatedAt: this.now().toISOString(),
     });

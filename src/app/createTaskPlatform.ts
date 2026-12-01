@@ -806,10 +806,10 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     clock,
   );
   const personalAdmission = new PersonalAgentAdmission(input.config, store,
-    async (chatId, userId) => await input.gateway.isDetailReaderMember?.(chatId, userId) === true);
+    async (chatId, userId) => await input.gateway.verifyGroupServiceContext?.(chatId, userId) === true);
   const groups = input.config.personalAgent?.enabled ? new GroupService({store,
     agentId: agentIdForApp(input.config.feishu.appId), ownerUserId: input.config.personalAgent.ownerUserId,
-    verifyGroup: async (chatId, owner) => await input.gateway.verifyGroupServiceContext?.(chatId, owner) === true, clock,
+    verifyGroup: async chatId => await input.gateway.isGroupBotPresent?.(chatId) === true, clock,
   }) : undefined;
   return {
     allowsPersonalDetailAction: async action => {

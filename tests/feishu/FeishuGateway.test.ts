@@ -218,7 +218,7 @@ function createGatewayHarness(options: {
 }
 
 describe('LarkLongConnectionGateway', () => {
-  it('verifies both current bot presence and the configured owner before enabling group service', async () => {
+  it('verifies the current bot and requesting member without requiring owner membership', async () => {
     const h = createGatewayHarness();
     let botPresent = true;
     let ownerPresent = true;
@@ -229,6 +229,14 @@ describe('LarkLongConnectionGateway', () => {
     expect(await h.gateway.verifyGroupServiceContext('oc_group', 'ou_owner')).toBe(true);
     ownerPresent = false;
     expect(await h.gateway.verifyGroupServiceContext('oc_group', 'ou_owner')).toBe(false);
+    h.request.mockImplementation(async payload => payload.url.endsWith('/members/is_in_chat')
+      ? {code:0,data:{is_in_chat:true}}
+      : {code:0,data:{items:[{member_id:'ou_member'}],has_more:false}});
+    expect(await h.gateway.verifyGroupServiceContext('oc_group','ou_member')).toBe(true);
+    expect(await h.gateway.isGroupBotPresent('oc_group')).toBe(true);
+    h.request.mockImplementation(async payload => payload.url.endsWith('/members/is_in_chat')
+      ? {code:0,data:{is_in_chat:botPresent}}
+      : {code:0,data:{items:ownerPresent?[{member_id:'ou_owner'}]:[],has_more:false}});
     ownerPresent = true; botPresent = false;
     expect(await h.gateway.verifyGroupServiceContext('oc_group', 'ou_owner')).toBe(false);
     h.request.mockRejectedValueOnce(new Error('membership unavailable'));

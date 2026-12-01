@@ -83,7 +83,8 @@ export interface FeishuGateway extends CardKitGateway {
   sendDetailFileToTarget?(target: FeishuReplyTarget, resourceKey: string, uuid: string): Promise<{ messageId: string }>;
   resolveDetailMessageScope?(messageId: string): Promise<{ chatId: string; chatType: 'private' | 'group'; topicId?: string } | undefined>;
   isDetailReaderMember?(chatId: string, userId: string): Promise<boolean>;
-  verifyGroupServiceContext?(chatId: string, ownerUserId: string): Promise<boolean>;
+  isGroupBotPresent?(chatId: string): Promise<boolean>;
+  verifyGroupServiceContext?(chatId: string, memberUserId: string): Promise<boolean>;
   replaceDetailMessageCard?(messageId: string, card: Record<string, unknown>): Promise<void>;
   updateMessageCard(
     messageId: string,
@@ -758,11 +759,15 @@ export class LarkLongConnectionGateway implements FeishuGateway {
     return { chatId: item.chat_id, chatType: 'group', ...(typeof item.thread_id === 'string' ? { topicId: item.thread_id } : {}) };
   }
 
-  async verifyGroupServiceContext(chatId: string, ownerUserId: string): Promise<boolean> {
+  async isGroupBotPresent(chatId: string): Promise<boolean> {
     const currentBot = await this.cardKitRequest({
       url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/is_in_chat`, method: 'GET', data: undefined,
     });
-    return currentBot.is_in_chat === true && await this.isDetailReaderMember(chatId, ownerUserId);
+    return currentBot.is_in_chat === true;
+  }
+
+  async verifyGroupServiceContext(chatId: string, memberUserId: string): Promise<boolean> {
+    return await this.isGroupBotPresent(chatId) && await this.isDetailReaderMember(chatId, memberUserId);
   }
 
   async isDetailReaderMember(chatId: string, userId: string): Promise<boolean> {

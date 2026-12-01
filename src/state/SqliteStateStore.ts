@@ -100,7 +100,8 @@ export class SqliteStateStore {
       || !Number.isSafeInteger(input.occurredAt) || input.occurredAt <= 0
       || !Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0
       || !['pending','enabled','revoked'].includes(input.status)
-      || !['lifecycle','owner'].includes(input.source)) throw new Error('Invalid group service transition.');
+      || !['lifecycle','owner','policy'].includes(input.source)
+      || input.disabledByOwner !== undefined && typeof input.disabledByOwner !== 'boolean') throw new Error('Invalid group service transition.');
     return this.db.transaction(() => {
       const current = this.getGroupService(input.agentId, input.chatId);
       if (current && current.ownerUserId !== input.ownerUserId) throw new Error('Group service owner is immutable.');

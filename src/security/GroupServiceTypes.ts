@@ -15,8 +15,15 @@ export interface GroupServiceRecord {
   version: number;
   eventId: string;
   occurredAt: number;
-  source: 'lifecycle' | 'owner';
+  source: 'lifecycle' | 'owner' | 'policy';
+  /** Explicit group stop, distinct from a temporary master-switch suspension. */
+  disabledByOwner?: boolean;
   updatedAt: string;
+}
+
+export function groupDisabledByOwner(record?: GroupServiceRecord): boolean {
+  return record?.disabledByOwner === true || record?.disabledByOwner === undefined
+    && record?.status === 'revoked' && record.source === 'owner';
 }
 
 export interface GroupServiceTransition extends Omit<GroupServiceRecord, 'version'> {

@@ -196,6 +196,7 @@ export class TaskPlatformService implements TaskControlOperations {
         if (grant.status === 'revoked' || chatId && grant.chatId !== chatId) continue;
         this.store.applyGroupServiceTransition({agentId, chatId: grant.chatId, ownerUserId: grant.ownerUserId,
           status: 'revoked', expectedVersion: grant.version, eventId: `mode-disabled:${grant.chatId}:${grant.version}`,
+          disabledByOwner: false,
           source: 'owner', occurredAt: Math.max(now.getTime(), grant.occurredAt), updatedAt: now.toISOString()});
       }
     }

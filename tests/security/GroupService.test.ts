@@ -14,6 +14,13 @@ function fixture(store = new SqliteStateStore(':memory:')) {
 }
 
 describe('group service facts (no admission side effects)', () => {
+  it('keeps an explicit owner stop across later bot lifecycle events', async () => {
+    const h = fixture(); try {
+      await h.service.manage({chatId:'oc_group',actorUserId:'ou_owner',chatType:'private',commandId:'stop',enable:false});
+      await h.event('reinvite-after-stop',Date.now()+1000,'added','ou_owner');
+      expect(h.service.get('oc_group')).toMatchObject({status:'revoked',disabledByOwner:true});
+    } finally {h.store.close();}
+  });
   it('parses only owner private management commands, with replay identity', async () => {
     const h = fixture(); try {
       const message = {chatId: 'oc_private', chatType: 'private' as const, userId: 'ou_owner',

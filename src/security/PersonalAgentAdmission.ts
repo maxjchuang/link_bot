@@ -3,11 +3,14 @@ import type {TaskActorContext} from '../feishu/FeishuTaskController.js';
 import type {SqliteStateStore} from '../state/SqliteStateStore.js';
 import {agentIdForApp} from './AgentExecutionIdentity.js';
 import {isAuthorizedChat} from './guards.js';
+import {groupDisabledByOwner} from './GroupServiceTypes.js';
+import {randomUUID} from 'node:crypto';
 
 /** Ordinary task admission only. It never grants host/admin/approval authority. */
 export class PersonalAgentAdmission {
   constructor(private readonly config: Pick<BotConfig, 'personalAgent'|'feishu'|'restrictChatIds'|'allowedChatIds'>,
-    private readonly store: Pick<SqliteStateStore, 'getGroupService'>,
+    private readonly store: Pick<SqliteStateStore, 'getGroupService'|'applyGroupServiceTransition'>,
+    /** Fresh verification of both the requesting member and this bot's presence. */
     private readonly isCurrentMember: (chatId: string, userId: string) => Promise<boolean>) {}
 
   async admit(actor: TaskActorContext): Promise<TaskActorContext | undefined> {
@@ -19,12 +22,24 @@ export class PersonalAgentAdmission {
     if (!isAuthorizedChat(this.config, actor)) return undefined;
     const agentId = agentIdForApp(this.config.feishu.appId);
     const before = this.store.getGroupService(agentId, actor.chatId);
-    if (before?.status !== 'enabled' || before.ownerUserId !== mode.ownerUserId) return undefined;
+    if (before && before.ownerUserId !== mode.ownerUserId || groupDisabledByOwner(before)) return undefined;
     try {if (!await this.isCurrentMember(actor.chatId, actor.userId)) return undefined;}
     catch {return undefined;}
-    const after = this.store.getGroupService(agentId, actor.chatId);
-    if (!this.config.personalAgent?.enabled || this.config.personalAgent.ownerUserId !== mode.ownerUserId
-      || after?.version !== before.version || after.status !== 'enabled' || after.ownerUserId !== mode.ownerUserId) return undefined;
-    return {...principal, groupServiceVersion: before.version};
+    if (!this.config.personalAgent?.enabled || this.config.personalAgent.ownerUserId !== mode.ownerUserId) return undefined;
+    let after = this.store.getGroupService(agentId, actor.chatId);
+    if (after?.version !== before?.version) {
+      // Concurrent first messages may share a newly established policy epoch, never a revoke/re-enable.
+      if (before || after?.version !== 1 || after.source !== 'policy' || after.status !== 'enabled'
+        || after.ownerUserId !== mode.ownerUserId) return undefined;
+    } else if (after?.status !== 'enabled') {
+      const now = new Date();
+      after = this.store.applyGroupServiceTransition({agentId, chatId: actor.chatId, ownerUserId: mode.ownerUserId,
+        status: 'enabled', disabledByOwner: false, expectedVersion: before?.version ?? 0,
+        eventId: `member-policy:${randomUUID()}`, source: 'policy',
+        occurredAt: Math.max(now.getTime(), before?.occurredAt ?? 0), updatedAt: now.toISOString()});
+      if (after?.version !== (before?.version ?? 0) + 1 || after.source !== 'policy') return undefined;
+    }
+    if (after?.status !== 'enabled' || after.ownerUserId !== mode.ownerUserId || groupDisabledByOwner(after)) return undefined;
+    return {...principal, groupServiceVersion: after.version};
   }
 }
