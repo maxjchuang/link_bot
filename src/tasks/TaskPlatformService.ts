@@ -1995,11 +1995,11 @@ Retry the original business operation directly. Do not start another authorizati
           const {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
             groupServiceVersion, text, inferFromContext} = input;
           this.store.db.transaction(() => {
-          this.store.updateTask(task.id, current => ({...current, pendingGroupRequests: [...(current.pendingGroupRequests ?? []),
-            {id, input: {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
-              groupServiceVersion, text, inferFromContext}}]}));
-          if (messageEventKey) this.store.appendTurnEvent({taskId: task.id, eventKey: messageEventKey,
-            eventType: 'user.queued', payload: {messageId: input.messageId, userId: input.userId}, createdAt: this.clock().toISOString()});
+            this.store.updateTask(task.id, current => ({...current, pendingGroupRequests: [...(current.pendingGroupRequests ?? []),
+              {id, input: {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
+                groupServiceVersion, text, inferFromContext}}]}));
+            if (messageEventKey) this.store.appendTurnEvent({taskId: task.id, eventKey: messageEventKey,
+              eventType: 'user.queued', payload: {messageId: input.messageId, userId: input.userId}, createdAt: this.clock().toISOString()});
           }).immediate();
         }
         this.scheduleGroupRequests(task.id);
@@ -3504,7 +3504,7 @@ Retry the original business operation directly. Do not start another authorizati
     const retryCount = (previous.retryCount ?? 0) + 1;
     if (retryCount > 3) {
       this.outbox.enqueue({
-        dedupeKey: `${previous.id}:stall-retry-exhausted`, target: this.bindingTarget(task.id), eventType: 'card',
+        dedupeKey: `${previous.id}:stall-retry-exhausted`, target: this.bindingTarget(task.id, previous.id), eventType: 'card',
         payload: { kind: 'task_turn_final', taskId: task.id, turnId: previous.id, status: 'interrupted',
           text: '任务连续 3 次失去 App Server 进展，已停止自动重试。工作区和 Codex thread 均已保留，请检查最后错误后继续任务。' },
       });
@@ -3513,7 +3513,7 @@ Retry the original business operation directly. Do not start another authorizati
     const turnId = `turn_${randomUUID()}`;
     if (this.resources && !this.resources.claimActiveTurn(task.id, turnId)) {
       this.outbox.enqueue({
-        dedupeKey: `${previous.id}:stall-retry-capacity`, target: this.bindingTarget(task.id), eventType: 'card',
+        dedupeKey: `${previous.id}:stall-retry-capacity`, target: this.bindingTarget(task.id, previous.id), eventType: 'card',
         payload: { kind: 'task_turn_final', taskId: task.id, turnId: previous.id, status: 'interrupted',
           text: '任务失活后准备自动恢复，但当前执行容量已满。工作区和 Codex thread 已保留，请稍后继续任务。' },
       });
@@ -3623,7 +3623,7 @@ Retry the original business operation directly. Do not start another authorizati
         this.store.updateTurn(previous.id, (turn) => ({ ...turn, failure: 'sandbox_runtime_upgrade_required', updatedAt: now }));
       }
       this.outbox.enqueue({
-        dedupeKey: `${previous.id}:backend-reconnect-failed`, target: this.bindingTarget(task.id), eventType: 'card',
+        dedupeKey: `${previous.id}:backend-reconnect-failed`, target: this.bindingTarget(task.id, previous.id), eventType: 'card',
         payload: { kind: 'task_turn_final', taskId: task.id, turnId: previous.id, status: 'interrupted',
           text: upgradeRequired ? error.message
             : `任务失活后重建 App Server 连接失败：${safeError(error)}\n\n工作区和 Codex thread 已保留，请稍后继续任务。` },

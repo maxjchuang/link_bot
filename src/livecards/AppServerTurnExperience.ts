@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {publishedCardAnswer} from '../conversation/PublishedCardHistory.js';
 import type { CodexBackendEvent } from '../backends/CodexBackend.js';
 import { displayMode, type CodexServiceTier, type ExecutionProfile } from '../tasks/ExecutionProfile.js';
 import type { FeishuGateway, FeishuReplyTarget } from '../feishu/FeishuGateway.js';
@@ -442,7 +443,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
     const uuid = randomUUID();
     const updated = this.store.update(recordId, (current) => {
       if (current.finalizationIntent) return current;
-      const intent = { card, sequence: current.nextSequence, uuid, terminalState };
+      const intent = { card, sequence: current.nextSequence, uuid, terminalState, publishedAnswer: publishedCardAnswer(card) };
       return { ...current, state: 'finalizing', nextSequence: current.nextSequence + 1, finalizationIntent: intent };
     });
     if (!updated?.finalizationIntent) throw new Error(`App Server live card record not found: ${recordId}`);
@@ -493,6 +494,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
       this.acknowledgeReleases(record.id, record.requestReleasePending ?? [], []);
       this.store.update(record.id, (current) => ({
         ...current, state: record.finalizationIntent!.terminalState ?? 'finalized', finalizationIntent: undefined,
+        ...(record.cardMessageId && intent.publishedAnswer ? {publicDelivery: {messageId: record.cardMessageId, text: intent.publishedAnswer}} : {}),
       }));
       const timer = this.finalizationTimers.get(record.id);
       if (timer) clearTimeout(timer);

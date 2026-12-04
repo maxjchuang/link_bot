@@ -20,6 +20,7 @@ import { continuationInputAuthorizer } from '../conversation/ContinuationInputAu
 import { FeishuConversationContextProvider,type ConversationContextProvider } from '../conversation/ConversationContextProvider.js';
 import { conversationDynamicTools } from '../conversation/ConversationHistoryCapability.js';
 import { LarkFeishuHistoryClient } from '../conversation/LarkFeishuHistoryClient.js';
+import {readPublishedCardAnswer} from '../conversation/PublishedCardHistory.js';
 import { FeishuTurnDetailController } from '../details/FeishuTurnDetailController.js';
 import { InlineTurnDetailPublisher } from '../details/InlineTurnDetails.js';
 import { SensitiveReplyDelivery } from '../details/SensitiveReplyDelivery.js';
@@ -463,7 +464,8 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   const projectKnowledge = new ProjectKnowledgeService(store, input.config, clock);
   const conversationContext = input.config.conversationContext.enabled
     ? input.dependencies?.conversationContextProvider ?? new FeishuConversationContextProvider(
-      new LarkFeishuHistoryClient(input.config.feishu.appId, input.config.feishu.appSecret),
+      new LarkFeishuHistoryClient(input.config.feishu.appId, input.config.feishu.appSecret, undefined,
+        (messageId, chatId) => readPublishedCardAnswer(store.db, messageId, chatId)),
       input.config.conversationContext,
       clock,
     )

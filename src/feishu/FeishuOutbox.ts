@@ -265,6 +265,8 @@ export class FeishuGatewayOutboxTransport implements FeishuOutboxTransport {
         const settled = settleReleaseMarks(latest, current.requestReleasePending ?? [], [], this.cardClock().getTime());
         elapsed = settled.elapsed;
         const next = { ...latest, state: intent.terminalState, finalizationIntent: undefined,
+          ...((current.structuredView ? intent.publishedAnswer : intent.fallbackText)
+            ? {publicDelivery: {messageId: receipt.messageId, text: (current.structuredView ? intent.publishedAnswer : intent.fallbackText)!}} : {}),
           requestReleasePending: settled.remaining,
           fallbackMessageId: receipt.messageId, updatedAt: new Date().toISOString() };
         this.store!.db.prepare('UPDATE live_cards SET payload=?,updated_at=? WHERE id=?').run(JSON.stringify(next), next.updatedAt, latest.id);

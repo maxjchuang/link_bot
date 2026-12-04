@@ -3,6 +3,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { LarkFeishuHistoryClient } from '../../src/conversation/LarkFeishuHistoryClient.js';
 
 describe('LarkFeishuHistoryClient', () => {
+  it('restores only its own confirmed public card answer and avoids placeholder image downloads', async () => {
+    const lookup = vi.fn(() => '**Actual delivered answer**'), resourceGet = vi.fn();
+    const sender = {id: 'app', sender_type: 'app'};
+    const raw = message('own-card', 'interactive', JSON.stringify({text: '请升级至最新版本客户端，以查看内容', image_key: 'placeholder'}),
+      {chat_id: 'group', sender});
+    const get = vi.fn(async () => ({code: 0, data: {items: [raw]}}));
+    const client = new LarkFeishuHistoryClient('app', 'secret', {im: {v1: {message: {get, list: vi.fn()}, messageResource: {get: resourceGet}}}}, lookup);
+    expect((await client.getMessage('own-card'))?.content).toBe(JSON.stringify({text: '**Actual delivered answer**'}));
+    expect(lookup).toHaveBeenCalledWith('own-card', 'group');
+    expect(resourceGet).not.toHaveBeenCalled();
+    lookup.mockClear();
+    sender.id = 'another-app';
+    expect((await client.getMessage('own-card'))?.content).toContain('卡片正文暂不可用');
+    expect(lookup).not.toHaveBeenCalled();
+    expect(resourceGet).not.toHaveBeenCalled();
+  });
   it('expands merge-forward children returned by message.get', async () => {
     const get = vi.fn(async () => ({ code: 0, data: { items: [
       message('om_root', 'merge_forward', '{}'),

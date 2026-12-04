@@ -5,6 +5,7 @@ const MERGE_FORWARD_EXPANSION_CONCURRENCY = 4;
 const MAX_MERGE_FORWARD_EXPANSIONS_PER_PAGE = 10;
 
 type RawMessage = {
+  chat_id?: string;
   message_id?: string; root_id?: string; parent_id?: string; thread_id?: string; msg_type?: string;
   upper_message_id?: string;
   create_time?: string; updated?: boolean; deleted?: boolean;
@@ -33,7 +34,8 @@ export class LarkFeishuHistoryClient implements FeishuHistoryClient {
   private readonly resources: MessageResourceApi;
   private readonly request?: (input: { url: string; method: string }) => Promise<unknown>;
 
-  constructor(appId: string, appSecret: string, client?: { im: { v1: { message: MessageApi; messageResource: MessageResourceApi } }; request?: (input: { url: string; method: string }) => Promise<unknown> }) {
+  constructor(private readonly appId: string, appSecret: string, client?: { im: { v1: { message: MessageApi; messageResource: MessageResourceApi } }; request?: (input: { url: string; method: string }) => Promise<unknown> },
+    private readonly publishedAnswer?: (messageId: string, chatId: string) => string | undefined) {
     const sdkClient = client ?? new lark.Client({ appId, appSecret });
     this.messages = sdkClient.im.v1.message as MessageApi;
     this.resources = sdkClient.im.v1.messageResource as MessageResourceApi;
@@ -98,6 +100,15 @@ export class LarkFeishuHistoryClient implements FeishuHistoryClient {
   private async normalizeMessage(message?: RawMessage, resourceOwnerMessageId?: string): Promise<FeishuHistoryMessage | undefined> {
     const normalized = normalizeRawMessage(message);
     if (!normalized || !message) return normalized;
+    if (!message.deleted && normalized.messageType === 'interactive') {
+      if (!resourceOwnerMessageId && message.sender?.id === this.appId && message.chat_id) {
+        let answer: string | undefined;
+        try {answer = this.publishedAnswer?.(normalized.messageId, message.chat_id);} catch { /* Continue with remote content. */ }
+        if (answer) return {...normalized, messageType: 'text', content: JSON.stringify({text: answer})};
+      }
+      if (/请升级至最新版本客户端[，,]?以查看内容/.test(normalized.content))
+        return {...normalized, messageType: 'text', content: JSON.stringify({text: '[卡片正文暂不可用]'})};
+    }
     const imageKeys = extractImageKeys(normalized.messageType, normalized.content);
     if (imageKeys.length === 0) return normalized;
     const images = await Promise.all(imageKeys.slice(0, 8).map(async (imageKey) => {

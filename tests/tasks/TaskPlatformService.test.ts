@@ -91,7 +91,10 @@ describe('TaskPlatformService', () => {
       ({taskId} = await h.service.createTask({...actor, mode: 'chat'}));
       h.store.updateTask(taskId, current => ({...current, pendingGroupRequests: [
         {id: 'persisted', input: {...actor, text: 'persisted request', messageId: 'persisted'}}]}));
-      await h.service.resumeQueuedGroupRequests(taskId);
+      await h.backend.stopTask(taskId);
+      await h.service.waitForEvents(taskId);
+      await h.service.recoverStartup();
+      await waitFor(() => h.backend.startedTurns.length === 1);
       await h.service.resumeQueuedGroupRequests(taskId);
       expect(h.backend.startedTurns).toHaveLength(1);
       expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(0);
@@ -109,6 +112,25 @@ describe('TaskPlatformService', () => {
       await h.service.resumeQueuedGroupRequests(taskId);
       expect(h.backend.startedTurns).toHaveLength(0);
       expect(h.store.getTask(taskId)?.pendingGroupRequests?.[0].failure).toContain('not_current');
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('fences an uncertain queued submission instead of replaying it or dispatching the next request', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1, userId: 'ou_member_a'};
+      ({taskId} = await h.service.createTask({...actor, mode: 'chat'}));
+      h.store.updateTask(taskId, current => ({...current, pendingGroupRequests: [
+        {id: 'uncertain', input: {...actor, text: 'may have executed', messageId: 'uncertain'}},
+        {id: 'later', input: {...actor, text: 'wait', messageId: 'later'}}]}));
+      h.backend.emitTurnStarted = false;
+      h.backend.startTurnError = Error('response lost');
+      await h.service.resumeQueuedGroupRequests(taskId);
+      h.backend.startTurnError = undefined;
+      await h.service.resumeQueuedGroupRequests(taskId);
+      expect(h.backend.startedTurns).toHaveLength(1);
+      expect(h.store.listTurnsByTask(taskId)[0].submissionPhase).toBe('unknown');
+      expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(2);
     } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
   });
   it.each(['archived', 'warm'] as const)('preserves an idle pinned legacy %s task during startup quarantine', async (state) => {

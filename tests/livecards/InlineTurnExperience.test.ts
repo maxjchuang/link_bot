@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTmpDir } from '../helpers/tmp.js';
 import { FeishuAppServerTurnExperience } from '../../src/livecards/AppServerTurnExperience.js';
-import { newAppServerCardRecord, SqliteAppServerTurnCardStore } from '../../src/livecards/AppServerTurnCardStore.js';
+import { appServerCardRecordId, newAppServerCardRecord, SqliteAppServerTurnCardStore } from '../../src/livecards/AppServerTurnCardStore.js';
 import { emptyInlineDetails } from '../../src/details/InlineTurnDetails.js';
 import type { InlineCardRegion } from '../../src/livecards/InlineTaskCardLayout.js';
 import { withInlineTaskDetails } from '../../src/livecards/InlineTaskCardLayout.js';
@@ -181,6 +181,8 @@ describe('inline card update ownership', () => {
       expect(final.body.elements[1]).toMatchObject({element_id:'turn_timeline', tag:'column_set'});
       expect(JSON.stringify(final.body.elements[1])).not.toMatch(/查看执行过程|等待执行记录/);
       expect(JSON.stringify(final)).not.toContain('app_server_footer');
+      expect(store.get(appServerCardRecordId('task_platform', 'local'))?.publicDelivery).toEqual({
+        messageId: 'message', text: 'Final important https://example.com/result'});
       expect(JSON.stringify(gateway.replaceCardKitEntity.mock.calls)).toContain('https://example.com/result');
       expect(gateway.updateCardKitElement).not.toHaveBeenCalled();
       expect(store.get('app-server:task_platform:local')?.state).toBe('finalized');

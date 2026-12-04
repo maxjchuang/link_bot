@@ -115,7 +115,7 @@ describe('FeishuOutbox', () => {
       target: { chatId: 'group', replyToMessageId: 'root', replyInThread: true }, now: new Date().toISOString() });
     record.structuredView = true;
     const card = { schema: '2.0', body: { elements: [{ tag: 'markdown', content: 'final answer' }] } };
-    record.finalizationIntent = { card, uuid: 'final-uuid', sequence: 3, terminalState: 'finalized' };
+    record.finalizationIntent = { card, uuid: 'final-uuid', sequence: 3, terminalState: 'finalized', publishedAnswer: 'final answer' };
     record.state = 'finalizing'; cards.save(record);
     const send = vi.fn().mockRejectedValueOnce(new Error('temporary failure')).mockResolvedValue({ messageId: 'final-message' });
     const text = vi.fn(), rendered = vi.fn();
@@ -136,6 +136,7 @@ describe('FeishuOutbox', () => {
       expect(send).toHaveBeenLastCalledWith(record.target, card, expect.any(String));
       expect(cards.get(record.id)).toMatchObject({ state: 'finalized', fallbackMessageId: 'final-message' });
       expect(cards.get(record.id)!.finalizationIntent).toBeUndefined();
+      expect(cards.get(record.id)!.publicDelivery).toEqual({messageId: 'final-message', text: 'final answer'});
       expect(await outbox.flush()).toEqual({ sent: 0, failed: 0 });
       expect(text).not.toHaveBeenCalled(); expect(rendered).not.toHaveBeenCalled();
     } finally { cards.close(); store.close(); }

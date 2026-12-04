@@ -9,6 +9,8 @@ export type AppServerCardState = 'creating' | 'live' | 'recovering' | 'finalizin
 export interface RequestReleaseMark { requestRef: string; at: string }
 
 export interface AppServerFinalizationIntent {
+  /** Actual rendered public answer, readable only after confirmed delivery. */
+  publishedAnswer?: string;
   sequence: number;
   uuid: string;
   card: Record<string, unknown>;
@@ -45,6 +47,8 @@ export interface AppServerTurnCardRecord {
   cardId?: string;
   cardMessageId?: string;
   fallbackMessageId?: string;
+  /** Saved only after delivery acknowledgement, bound to that exact message. */
+  publicDelivery?: {messageId: string; text: string};
   codexTurnId?: string;
   state: AppServerCardState;
   nextSequence: number;

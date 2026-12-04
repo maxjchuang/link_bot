@@ -5,6 +5,7 @@ import { createTaskPlatform,type CreateTaskPlatformInput,type TaskPlatformApplic
 import { taskPlatformEnabledFor } from './app/TaskPlatformRollout.js';
 import { initializeProjectCodexHome,resolveCodexHomePaths } from './codex/CodexHome.js';
 import { parseIncomingText } from './commands/CommandRouter.js';
+import {modelManagementCommand} from './commands/ModelManagementIntent.js';
 import { loadConfig } from './config/loadConfig.js';
 import { SensitiveReplyDelivery } from './details/SensitiveReplyDelivery.js';
 import type { BotConfig,ClaimInboundMessageResult } from './domain/types.js';
@@ -198,6 +199,8 @@ export async function bootstrap(deps: BootstrapDeps = {}): Promise<void> {
         },
       });
     }
+    const modelCommand = config.personalAgent?.enabled ? modelManagementCommand(message.text) : undefined;
+    if (modelCommand) message = {...message, text: modelCommand};
     const textWithoutMentions = message.text.replace(/^(?:@\S+(?:\s+|$))*/, '').trim();
     if (config.personalAgent?.enabled && message.userId !== config.personalAgent.ownerUserId && textWithoutMentions.startsWith('/')) {
       return {text: '当前仅向群成员开放普通任务请求；管理命令由所有者处理。', rendered: undefined};

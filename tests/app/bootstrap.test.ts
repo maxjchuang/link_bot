@@ -51,6 +51,19 @@ async function harness() {
 }
 
 describe('App Server-only startup', () => {
+  it('rejects natural-language and slash model switches identically for nonowners, while routing owner switches', async () => {
+    const h = await harness();
+    h.config.personalAgent = {enabled: true, ownerUserId: 'ou_1'};
+    h.platform.admitPersonalMessage = async message => ({...message, groupServiceVersion: 1});
+    await bootstrap(h.dependencies);
+    const input = {chatId: 'oc_test', chatType: 'group' as const, userId: 'ou_other', wasMentioned: true};
+    const direct = await h.message({...input, messageId: 'model-slash', text: '/model'});
+    const natural = await h.message({...input, messageId: 'model-natural', text: '@bot 切换为 gpt 6.2 astra'});
+    expect(natural).toEqual(direct);
+    expect(h.controller.handleMessage).not.toHaveBeenCalled();
+    await h.message({...input, userId: 'ou_1', messageId: 'owner-model', text: '切换为 gpt 6.2 astra'});
+    expect(h.controller.handleMessage).toHaveBeenCalledWith(expect.objectContaining({text: '/model gpt-6.2-astra'}));
+  });
   it('routes owner and member requests in previously unconfigured groups through the same owner identity', async () => {
     const h = await harness(), store = new SqliteStateStore(':memory:');
     try {
