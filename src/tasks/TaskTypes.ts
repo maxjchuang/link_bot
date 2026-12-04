@@ -2,6 +2,8 @@ import type { ChatType } from '../domain/types.js';
 import type { ContinuationInputSnapshot } from '../conversation/ContinuationInput.js';
 import type { WorkspacePlan } from '../projects/WorkspacePlanParser.js';
 import type { TaskExecutionProfileState, TurnExecutionProfile } from './ExecutionProfile.js';
+import type { TaskActorContext } from '../feishu/FeishuTaskController.js';
+import type { FeishuReplyTarget } from '../feishu/FeishuGateway.js';
 
 export type TaskRuntimeState = 'provisioning' | 'hot' | 'warming' | 'warm' | 'failed' | 'archived';
 export type TaskRuntimeMode = 'legacy-task-container' | 'user-sandbox';
@@ -10,6 +12,8 @@ export type TaskScope = 'private' | 'group' | 'topic' | 'legacy';
 export type TaskContextState = 'active' | 'archived' | 'failed';
 
 export interface TaskRecord {
+  /** Durable ordinary group inputs, serialized within the existing shared task. */
+  pendingGroupRequests?: Array<{id: string; input: TaskActorContext & {text: string; inferFromContext?: boolean}; failure?: string}>;
   /** Group grant at creation; re-enabling a group creates a new shared scope, not old queued work. */
   groupServiceVersion?: number;
   id: string;
@@ -217,6 +221,8 @@ export interface RepositoryMigrationRecord {
 }
 
 export interface TurnRecord {
+  /** Captured once; later messages must never retarget this turn's delivery. */
+  replyTarget?: FeishuReplyTarget & {chatType: ChatType; topicId?: string};
   /** Original admission epoch; recovery must not substitute a newer grant. */
   groupServiceVersion?: number;
   inputHandoff?: ContinuationInputSnapshot;

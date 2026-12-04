@@ -1954,6 +1954,7 @@ Retry the original business operation directly. Do not start another authorizati
     restoredConversation?: ConversationContext;
     handoffAttachmentIds?: string[];
     forceContextBootstrap?: boolean;
+    queuedGroupRequestId?: string;
   }): Promise<FeishuOutgoingReply | undefined> {
     if (this.runtimeUpgradeOwners.has(input.userId)) return { text: '你的沙箱正在升级，请完成后再继续任务。' };
     let task = this.requireCurrentTask(input);
@@ -1982,6 +1983,28 @@ Retry the original business operation directly. Do not start another authorizati
         taskId: task.id, messageId: input.messageId, idempotencyEventKey: messageEventKey,
       });
       return undefined;
+    }
+    if (task.identityMode === 'personal-agent' && input.chatType === 'group' && !input.internalOperationId) {
+      const active = task.activeTurnId ? this.store.getTurn(task.activeTurnId) : undefined;
+      const supplementsActive = active && !isTerminal(active) && active.createdBy === input.userId
+        && Boolean(input.rootId && input.rootId === active.sourceMessageId);
+      if (!input.queuedGroupRequestId && !supplementsActive && (active && !isTerminal(active)
+        || task.pendingGroupRequests?.some(request => !request.failure))) {
+        const id = input.messageId ?? `group-request:${randomUUID()}`;
+        if (!task.pendingGroupRequests?.some(request => request.id === id)) {
+          const {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
+            groupServiceVersion, text, inferFromContext} = input;
+          this.store.db.transaction(() => {
+          this.store.updateTask(task.id, current => ({...current, pendingGroupRequests: [...(current.pendingGroupRequests ?? []),
+            {id, input: {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
+              groupServiceVersion, text, inferFromContext}}]}));
+          if (messageEventKey) this.store.appendTurnEvent({taskId: task.id, eventKey: messageEventKey,
+            eventType: 'user.queued', payload: {messageId: input.messageId, userId: input.userId}, createdAt: this.clock().toISOString()});
+          }).immediate();
+        }
+        this.scheduleGroupRequests(task.id);
+        return {text: '已排队，当前请求完成后会单独处理并回复这条消息。'};
+      }
     }
     this.bind(input, task.id);
     if (task.runtimeState === 'warm' || task.runtimeState === 'failed' || this.canResumeArchivedTask(task)) {
@@ -2184,6 +2207,9 @@ Retry the original business operation directly. Do not start another authorizati
       internalOperationId: input.internalOperationId, prompt: input.text, createdBy: input.userId,
       sourceMessageId: input.messageId,
       sourceChatId: input.chatId,
+      replyTarget: {chatId: input.chatId, chatType: input.chatType, topicId: input.topicId,
+        ...(input.messageId ? {replyToMessageId: input.messageId} : {}),
+        ...(input.topicId ? {replyInThread: true, mentionUserId: input.userId} : {})},
       ...(task.identityMode === 'personal-agent' && input.chatType === 'group' ? {groupServiceVersion: input.groupServiceVersion} : {}),
       executionProfile: turnProfile, createdAt: now, updatedAt: now,
     };
@@ -3110,7 +3136,7 @@ Retry the original business operation directly. Do not start another authorizati
             if (state === 'completed') {
               completedTurnIds.push(turn.id);
               this.outbox.enqueue({
-                dedupeKey: `${turn.id}:final`, target: this.bindingTarget(task.id), eventType: 'text',
+                dedupeKey: `${turn.id}:final`, target: this.bindingTarget(task.id, turn.id), eventType: 'text',
                 payload: { taskId: task.id, turnId: turn.id, status: state, turn: remote?.raw },
               });
             } else {
@@ -3180,6 +3206,7 @@ Retry the original business operation directly. Do not start another authorizati
       await this.resumeUndeliveredFollowups(task.id).catch(error => {
         this.audit('turn.undelivered_followup_recovery_failed', { taskId: task.id, error: safeError(error) });
       });
+      this.scheduleGroupRequests(task.id);
     }
     return { recoveredHotTaskIds, warmedTaskIds, failedTaskIds, completedTurnIds, interruptedTurnIds };
   }
@@ -3426,7 +3453,7 @@ Retry the original business operation directly. Do not start another authorizati
       turnId: turn.id,
       ...(state === 'completed' ? {} : { error: failure ?? `turn_${state}` }),
     });
-    const target = this.bindingTarget(taskId);
+    const target = this.bindingTarget(taskId, turn.id);
     let dependency: string | undefined;
     if (!completionDeliveredByCard && !suppressNotification) {
       dependency = `${turn.id}:final`;
@@ -3452,6 +3479,7 @@ Retry the original business operation directly. Do not start another authorizati
     setTimeout(() => { void this.resumeUndeliveredFollowups(taskId).catch(error => {
       this.audit('turn.undelivered_followup_recovery_failed', { taskId, error: safeError(error) });
     }); }, 0);
+    this.scheduleGroupRequests(taskId);
     for (const request of this.store.listPendingAppServerRequests().filter(request => request.taskId === taskId
       && request.continuation?.state === 'queued')) {
       setTimeout(() => {void this.resumeOwnerOperation(request).catch(error => {
@@ -3501,6 +3529,7 @@ Retry the original business operation directly. Do not start another authorizati
       id: turnId, taskId: task.id, state: 'queued', prompt, createdBy: previous.createdBy,
       sourceMessageId: previous.sourceMessageId,
       sourceChatId: previous.sourceChatId,
+      replyTarget: previous.replyTarget,
       ...(previous.groupServiceVersion !== undefined ? {groupServiceVersion: previous.groupServiceVersion} : {}),
       retryCount, retryOfTurnId: previous.id,
       executionProfile: previous.executionProfile ?? {
@@ -4244,10 +4273,57 @@ Retry the original business operation directly. Do not start another authorizati
     this.diagnostics?.audit(eventType, payload, eventKey);
   }
 
-  private bindingTarget(taskId: string): {
+  private scheduleGroupRequests(taskId: string): void {
+    if (!this.store.getTask(taskId)?.pendingGroupRequests?.some(request => !request.failure)) return;
+    const timer = setTimeout(() => {void this.resumeQueuedGroupRequests(taskId).catch(error => {
+      if (this.store.db.open) this.audit('group_queue.resume_failed', {taskId, error: safeError(error)});
+    });}, 0);
+    timer.unref();
+  }
+
+  /** Also called by startup recovery. Unknown submissions stay fenced by their turn. */
+  async resumeQueuedGroupRequests(taskId: string): Promise<void> {
+    if (!this.store.db.open) return;
+    await this.store.withTaskLock(taskId, async () => {
+      const task = this.store.getTask(taskId);
+      if (!task || task.activeTurnId || task.pendingProjectBind || task.projectBindContinuation) return;
+      const request = task.pendingGroupRequests?.find(candidate => !candidate.failure);
+      if (!request) return;
+      const operationId = `group-queue:${request.id}`;
+      const existing = this.store.listTurnsByTask(taskId).find(turn => turn.internalOperationId === operationId);
+      const remove = () => this.store.updateTask(taskId, current => ({...current,
+        pendingGroupRequests: current.pendingGroupRequests?.filter(candidate => candidate.id !== request.id)}));
+      if (existing?.submissionPhase === 'accepted') {remove(); this.scheduleGroupRequests(taskId); return;}
+      try {
+        if (this.requireCurrentTask(request.input).id !== taskId) throw Error('Queued request scope changed.');
+        await this.verifyResumablePersonalWork(task, {...existing, id: existing?.id ?? operationId, taskId,
+          createdBy: request.input.userId, groupServiceVersion: request.input.groupServiceVersion,
+          prompt: request.input.text, state: 'queued', createdAt: task.createdAt, updatedAt: task.updatedAt});
+        const reply = await this.sendLocked({...request.input, queuedGroupRequestId: request.id,
+          internalOperationId: operationId, idempotencyEventKey: operationId});
+        if (reply) throw Error(reply.text || 'Queued request not submitted.');
+        if (!this.store.listTurnsByTask(taskId).some(turn => turn.internalOperationId === operationId && turn.submissionPhase === 'accepted'))
+          throw Error('Queued request submission is not confirmed.');
+        remove();
+      } catch (error) {
+        this.store.updateTask(taskId, current => ({...current, pendingGroupRequests: current.pendingGroupRequests?.map(candidate =>
+          candidate.id === request.id ? {...candidate, failure: safeError(error)} : candidate)}));
+        this.outbox.enqueue({dedupeKey: `${operationId}:failed`, eventType: 'text',
+          target: {chatId: request.input.chatId, replyToMessageId: request.input.messageId,
+            ...(request.input.topicId ? {replyInThread: true} : {})},
+          payload: {text: '这条排队请求未能确认执行，记录已保留；没有自动重复执行。'}});
+        this.audit('group_queue.dispatch_failed', {taskId, requestId: request.id, error: safeError(error)});
+      }
+      if (!this.store.getTask(taskId)?.activeTurnId) this.scheduleGroupRequests(taskId);
+    });
+  }
+
+  private bindingTarget(taskId: string, turnId?: string): {
     chatId: string; chatType?: 'private' | 'group'; topicId?: string;
     replyToMessageId?: string; replyInThread?: boolean; mentionUserId?: string;
   } {
+    const turn = this.store.getTurn(turnId ?? this.store.getTask(taskId)?.activeTurnId ?? '');
+    if (turn?.replyTarget) return turn.replyTarget;
     const binding = this.store.getLatestTaskBinding(taskId);
     if (!binding) return { chatId: this.store.getTask(taskId)?.ownerUserId ?? taskId };
     return {

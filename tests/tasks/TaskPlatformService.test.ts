@@ -40,6 +40,77 @@ import {createHash} from 'node:crypto';
 import {resolveAgentExecutionIdentity} from '../../src/security/AgentExecutionIdentity.js';
 
 describe('TaskPlatformService', () => {
+  it('queues independent group requests durably and fixes every turn delivery to its own source', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      const group = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1};
+      await h.service.send({...group, userId: 'ou_member_a', text: 'movie ranking', messageId: 'movie'});
+      taskId = h.store.listTasks()[0].id;
+      const original = h.store.listTurnsByTask(taskId)[0];
+      const next = {...group, userId: 'ou_member_b', text: 'independent application', messageId: 'application',
+        resources: [{kind: 'file' as const, resourceKey: 'file_test', resourceOwnerMessageId: 'application', fileName: 'example.txt'}]};
+      expect((await h.service.send(next))?.text).toContain('已排队');
+      await h.service.send(next);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(1);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests?.[0].input.resources).toEqual(next.resources);
+      expect(h.backend.steeredTurns).toHaveLength(0);
+      expect(h.backend.startedTurns).toHaveLength(1);
+      h.backend.emit(taskId, {type: 'turn.completed', taskId, threadId: 'thread_1', turnId: original.codexTurnId!, status: 'completed', turn: {items: []}});
+      await waitFor(() => h.backend.startedTurns.length === 2);
+      const second = h.store.listTurnsByTask(taskId).find(turn => turn.id !== original.id)!;
+      expect(second).toMatchObject({createdBy: 'ou_member_b', sourceMessageId: 'application', replyTarget: {replyToMessageId: 'application'}});
+      expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(0);
+      await h.service.resumeQueuedGroupRequests(taskId);
+      expect(h.backend.startedTurns).toHaveLength(2);
+      expect(h.store.getTurn(original.id)?.replyTarget?.replyToMessageId).toBe('movie');
+      const delivery = h.store.db.prepare('SELECT target FROM outbound_events WHERE dedupe_key=?').get(`${original.id}:final`) as {target: string};
+      expect(JSON.parse(delivery.target)).toMatchObject({replyToMessageId: 'movie'});
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('only steers explicit supplements from the original group requester', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      const group = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1};
+      await h.service.send({...group, userId: 'ou_member_a', text: 'original', messageId: 'original'});
+      taskId = h.store.listTasks()[0].id;
+      await h.service.send({...group, userId: 'ou_member_a', text: 'add sources', messageId: 'supplement', rootId: 'original'});
+      expect(h.backend.steeredTurns).toHaveLength(1);
+      await h.service.send({...group, userId: 'ou_member_b', text: 'unrelated', messageId: 'other', rootId: 'original'});
+      await h.service.send({...group, userId: 'ou_member_a', text: 'new work', messageId: 'new'});
+      expect(h.backend.steeredTurns).toHaveLength(1);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(2);
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('recovers an idle persisted group queue once and rechecks member admission', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1, userId: 'ou_member_a'};
+      ({taskId} = await h.service.createTask({...actor, mode: 'chat'}));
+      h.store.updateTask(taskId, current => ({...current, pendingGroupRequests: [
+        {id: 'persisted', input: {...actor, text: 'persisted request', messageId: 'persisted'}}]}));
+      await h.service.resumeQueuedGroupRequests(taskId);
+      await h.service.resumeQueuedGroupRequests(taskId);
+      expect(h.backend.startedTurns).toHaveLength(1);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(0);
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('does not execute queued work after the requester leaves the group', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1, userId: 'ou_member_a'};
+      ({taskId} = await h.service.createTask({...actor, mode: 'chat'}));
+      h.store.updateTask(taskId, current => ({...current, pendingGroupRequests: [
+        {id: 'departed', input: {...actor, text: 'must not run', messageId: 'departed'}}]}));
+      h.service.setPersonalMemberVerifier(async () => false);
+      await h.service.resumeQueuedGroupRequests(taskId);
+      expect(h.backend.startedTurns).toHaveLength(0);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests?.[0].failure).toContain('not_current');
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
   it.each(['archived', 'warm'] as const)('preserves an idle pinned legacy %s task during startup quarantine', async (state) => {
     const h = await createHarness();
     let taskId: string | undefined;
@@ -233,7 +304,8 @@ describe('TaskPlatformService', () => {
       expect(h.backend.startedTurns[0].prompt).toContain('写一篇未来1年规划文档');
       await h.service.send({...group, userId: 'ou_member_b', messageId: 'msg_supplement', text: '补充里程碑'});
       expect(h.store.listTasks()).toHaveLength(1);
-      expect(h.backend.steeredTurns[0].prompt).toContain('ou_member_b');
+      expect(h.backend.steeredTurns).toHaveLength(0);
+      expect(h.store.getTask(taskId)?.pendingGroupRequests?.[0].input).toMatchObject({userId: 'ou_member_b', text: '补充里程碑'});
       expect(h.store.getTaskMembership(taskId, 'ou_member_b')?.role).toBe('member');
       expect(h.config.upgrade.adminUsers).not.toContain('ou_member_a');
     } finally {if (taskId) await h.stop(taskId); else h.store.close();}
