@@ -1,10 +1,26 @@
 import {describe, expect, it, vi} from 'vitest';
-import {checkOwnerInvocation, explicitIdentity, validateOwnerStatus} from '../../runtime/bin/link-bot-lark-owner-check.mjs';
+import {checkOwnerInvocation, explicitIdentity, validateOwnerStatus, isHelpInvocation, ownerInvocationError} from '../../runtime/bin/link-bot-lark-owner-check.mjs';
 
 const policy = {appId: 'app_test', ownerUserId: 'ou_owner'};
 const status = {appId: 'app_test', identities: {user: {openId: 'ou_owner', userName: 'Same Name',
   verified: true, available: true, status: 'ready', tokenStatus: 'valid'}}};
 describe('owner CLI identity guard', () => {
+  it('permits only pure help/version diagnostics without consulting credentials', () => {
+    const query = vi.fn(() => {throw Error('offline');});
+    for (const args of [['--help'], ['--version'], ['docs','+create','--help'], ['auth','login','--help']]) {
+      expect(isHelpInvocation(args)).toBe(true);
+      expect(() => checkOwnerInvocation(args, policy, query)).not.toThrow();
+    }
+    expect(query).not.toHaveBeenCalled();
+    for (const args of [['docs','+create','--content','--help'], ['docs','+create','--','--help'],
+      ['docs','+create','--as','bot','--help'], ['--profile','other','--help'], ['docs','+create','--help','--content','x']])
+      expect(isHelpInvocation(args)).toBe(false);
+  });
+  it('classifies safe errors without forwarding arbitrary native errors', () => {
+    expect(ownerInvocationError(Error('explicit_user_identity_required')).error.subtype).toBe('explicit_user_identity_required');
+    expect(ownerInvocationError(Error('owner_account_mismatch')).error.subtype).toBe('owner_account_mismatch');
+    expect(JSON.stringify(ownerInvocationError(Error('secret-token')))).not.toContain('secret-token');
+  });
   it('rechecks a verified same-owner native refresh once without initiating authorization', () => {
     const refreshing = {...status, identities: {user: {...status.identities.user, status: 'needs_refresh', tokenStatus: 'needs_refresh'}}};
     const query = vi.fn().mockReturnValueOnce(refreshing).mockReturnValue(status);
