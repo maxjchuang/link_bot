@@ -38,7 +38,8 @@ export class AppServerTurnDetailSink {
     if (previous) this.interrupt(input.taskId, previous.localTurnId);
     const group = input.target.chatType === 'group';
     const scope: DetailScope | undefined = group
-      ? input.target.topicId ? { kind: 'shared_group_topic', chatId: input.target.chatId, topicId: input.target.topicId } : undefined
+      ? input.target.topicId ? { kind: 'shared_group_topic', chatId: input.target.chatId, topicId: input.target.topicId }
+        : {kind: 'shared_group', chatId: input.target.chatId}
       : input.userId && !input.target.topicId ? { kind: 'private_user', chatId: input.target.chatId, userId: input.userId } : undefined;
     this.active.set(input.taskId, { ...input, startedAt: this.clock().toISOString(), scope, failed: !scope || !this.store || !this.recorder });
   }

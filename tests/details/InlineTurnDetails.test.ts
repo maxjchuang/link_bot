@@ -6,25 +6,35 @@ import { TurnDetailRecorder } from '../../src/details/TurnDetailRecorder.js';
 import { createTmpDir } from '../helpers/tmp.js';
 
 const identity = { ownerKind: 'host_manager' as const, taskId: 'task', localTurnId: 'turn' };
-async function fixture(group = false, maxItems?: number) {
+async function fixture(group: boolean | 'ordinary' = false, maxItems?: number) {
   const runtime = createTurnDetailRuntime(join(await createTmpDir(), 'state.sqlite'));
   runtime.store!.createTurn({ ...identity, schemaVersion: 1, threadId: 'thread', startedAt: new Date().toISOString(),
-    scope: group ? { kind: 'shared_group_topic', chatId: 'chat', topicId: 'topic' } : { kind: 'private_user', chatId: 'chat', userId: 'owner' },
+    scope: group === 'ordinary' ? {kind: 'shared_group', chatId: 'chat'} : group ? { kind: 'shared_group_topic', chatId: 'chat', topicId: 'topic' } : { kind: 'private_user', chatId: 'chat', userId: 'owner' },
     lifecycle: 'running', availability: 'available', retainedBytes: 0, truncated: false });
   const recorder = new TurnDetailRecorder(runtime.store!, runtime.resources!);
   for (let n = 0; n < 7; n++) {
     recorder.record(identity, { kind: 'command_item', itemId: String(n), command: `command-${n}`, completed: true, exitCode: n ? 0 : 1,
       aggregatedOutput: '汉🙂'.repeat(400) }, `cmd-${n}`, new Date().toISOString());
   }
-  const source = vi.fn(async () => ({ chatId: 'chat', chatType: group ? 'group' as const : 'private' as const, ...(group ? { topicId: 'topic' } : {}) }));
+  const source = vi.fn(async () => ({ chatId: 'chat', chatType: group ? 'group' as const : 'private' as const, ...(group === true ? { topicId: 'topic' } : {}) }));
   const owner = vi.fn(async () => true), member = vi.fn(async () => true);
   const publisher = new InlineTurnDetailPublisher(runtime.store, runtime.resources,
     { verifySensitiveReplySource: owner, resolveDetailMessageScope: source, isDetailReaderMember: member }, undefined, runtime.audit, maxItems);
-  const context = { target: { chatId: 'chat', ...(group ? { replyInThread: true, replyToMessageId: 'root' } : {}) },
+  const context = { target: { chatId: 'chat', ...(group ? { replyInThread: group === true, replyToMessageId: 'root' } : {}) },
     requesterUserId: 'owner', requestMessageId: 'source' };
   return { runtime, publisher, context, source, owner, member };
 }
 describe('current-conversation inline publication', () => {
+  it('publishes ordinary group records only to that group for a current member', async () => {
+    const f = await fixture('ordinary');
+    try {
+      expect((await f.publisher.capture(identity, f.context)).timeline?.items).toHaveLength(7);
+      f.member.mockResolvedValueOnce(false);
+      expect((await f.publisher.capture(identity, f.context)).status).toBe('unavailable');
+      expect((await f.publisher.capture(identity, {...f.context, target: {...f.context.target, chatId: 'other'}})).status).toBe('unavailable');
+      expect((await f.publisher.capture(identity, {...f.context, target: {...f.context.target, replyInThread: true}})).status).toBe('unavailable');
+    } finally {await f.runtime.close();}
+  });
   it.each([undefined,15,100])('uses the configured larger timeline window while preserving global order (max=%s)',async maxItems=>{
     const f=await fixture(false,maxItems);
     try{

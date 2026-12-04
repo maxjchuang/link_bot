@@ -14,6 +14,14 @@ function snapshot() {
   return value;
 }
 describe('minimal timeline cards', () => {
+  it.each(['pending','available'] as const)('does not leave an empty or waiting process fold on completion (%s)', status => {
+    const details = emptyInlineDetails(status);
+    if (status === 'available') details.timeline = {total: 0, items: []};
+    const card = renderStructuredFinalCard({...common, phase: 'completed', answer: 'done', hasMore: false, inlineDetails: details}) as any;
+    const panel = card.body.elements.find((element: any) => element.element_id === 'turn_timeline');
+    expect(panel.tag).toBe('column_set');
+    expect(JSON.stringify(panel)).not.toMatch(/等待执行记录|查看执行过程|暂无已留存/);
+  });
   it.each([undefined,15,50,100])('honors the configured timeline cap instead of silently using 15 (max=%s)',maxItems=>{
     const details=snapshot(),seed=details.timeline!.items[0]!;
     details.timeline={total:60,...(maxItems!==undefined?{maxItems}:{}),items:Array.from({length:60},(_,i)=>({...seed,entryId:i.toString(16).padStart(32,'0'),text:`progress-${i}`}))};

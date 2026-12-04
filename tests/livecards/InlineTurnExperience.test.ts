@@ -178,7 +178,8 @@ describe('inline card update ownership', () => {
       expect(gateway.replaceCardKitEntity).toHaveBeenCalledOnce();
       const final = gateway.replaceCardKitEntity.mock.calls[0]![0].card as any;
       expect(final.header).toBeUndefined();
-      expect(final.body.elements[1]).toMatchObject({ element_id:'turn_timeline', expanded:false });
+      expect(final.body.elements[1]).toMatchObject({element_id:'turn_timeline', tag:'column_set'});
+      expect(JSON.stringify(final.body.elements[1])).not.toMatch(/查看执行过程|等待执行记录/);
       expect(JSON.stringify(final)).not.toContain('app_server_footer');
       expect(JSON.stringify(gateway.replaceCardKitEntity.mock.calls)).toContain('https://example.com/result');
       expect(gateway.updateCardKitElement).not.toHaveBeenCalled();

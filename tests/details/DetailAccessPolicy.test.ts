@@ -2,6 +2,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { DetailAccessPolicy } from '../../src/details/DetailAccessPolicy.js';
 
 describe('detail read policy', () => {
+  it('permits ordinary group members only within the original non-topic group', async () => {
+    const resolveSource = vi.fn(async (): Promise<{chatId: string; chatType: 'group'|'private'; topicId?: string}> => ({chatId: 'group', chatType: 'group'}));
+    const isGroupMember = vi.fn(async () => true), canReadTopic = vi.fn();
+    const policy = new DetailAccessPolicy({resolveSource, isGroupMember, canReadTopic});
+    const scope = {kind: 'shared_group' as const, chatId: 'group'}, actor = {userId: 'member', sourceMessageId: 'card'};
+    await expect(policy.requireRead(scope, actor)).resolves.toBeUndefined();
+    expect(canReadTopic).not.toHaveBeenCalled();
+    isGroupMember.mockResolvedValueOnce(false);
+    await expect(policy.requireRead(scope, actor)).rejects.toThrow('access_denied');
+    resolveSource.mockResolvedValueOnce({chatId: 'other', chatType: 'group'});
+    await expect(policy.requireRead(scope, actor)).rejects.toThrow('access_denied');
+    resolveSource.mockResolvedValueOnce({chatId: 'group', chatType: 'group', topicId: 'topic'});
+    await expect(policy.requireRead(scope, actor)).rejects.toThrow('access_denied');
+    resolveSource.mockResolvedValueOnce({chatId: 'group', chatType: 'private'});
+    await expect(policy.requireRead(scope, actor)).rejects.toThrow('access_denied');
+  });
   it('requires verified source, current membership and topic access without granting execution permissions', async () => {
     const source = vi.fn(async () => ({ chatId: 'group', chatType: 'group' as const, topicId: 'topic' }));
     const member = vi.fn(async () => true);

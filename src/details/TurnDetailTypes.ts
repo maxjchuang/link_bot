@@ -16,6 +16,7 @@ export interface DetailTurnBinding extends DetailTurnIdentity {
 export type DetailLifecycle = 'running' | 'completed' | 'failed' | 'interrupted';
 export type DetailCategory = 'process' | 'commands' | 'files';
 export type DetailScope =
+  | { kind: 'shared_group'; chatId: string }
   | { kind: 'shared_group_topic'; chatId: string; topicId: string }
   | { kind: 'private_user'; chatId: string; userId: string };
 

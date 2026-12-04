@@ -59,13 +59,14 @@ export class InlineTurnDetailPublisher {
       if (!source || source.chatId !== before.scope.chatId) return emptyInlineDetails('unavailable');
       if (before.scope.kind === 'private_user') {
         if (source.chatType !== 'private' || source.topicId) return emptyInlineDetails('unavailable');
-      } else if (source.chatType !== 'group' || source.topicId !== before.scope.topicId
+      } else if (source.chatType !== 'group' || source.topicId !== (before.scope.kind === 'shared_group_topic' ? before.scope.topicId : undefined)
         || !await this.gateway.isDetailReaderMember?.(before.scope.chatId, context.requesterUserId)) return emptyInlineDetails('unavailable');
-      if (before.scope.kind === 'shared_group_topic') {
+      if (before.scope.kind !== 'private_user') {
         if (!context.target.replyToMessageId) return emptyInlineDetails('unavailable');
         const target = context.target.replyToMessageId === context.requestMessageId ? source
           : await this.gateway.resolveDetailMessageScope(context.target.replyToMessageId);
-        if (target?.chatId !== before.scope.chatId || target.chatType !== 'group' || target.topicId !== before.scope.topicId) return emptyInlineDetails('unavailable');
+        if (target?.chatId !== before.scope.chatId || target.chatType !== 'group'
+          || target.topicId !== (before.scope.kind === 'shared_group_topic' ? before.scope.topicId : undefined)) return emptyInlineDetails('unavailable');
       }
       // Authoritative retention/scope may change while remote authorization is in flight.
       const turn = this.store.getTurn(identity);
@@ -129,7 +130,8 @@ export class InlineTurnDetailPublisher {
   private matches(turn: DetailTurnRecord, context: InlinePublicationContext): boolean {
     if (turn.schemaVersion !== TURN_DETAIL_SCHEMA_VERSION || turn.scope.chatId !== context.target.chatId) return false;
     return turn.scope.kind === 'private_user' ? turn.scope.userId === context.requesterUserId && !context.target.replyInThread
-      : context.target.replyInThread === true;
+      : turn.scope.kind === 'shared_group_topic' ? context.target.replyInThread === true
+      : context.target.replyInThread !== true;
   }
   private live(turn: DetailTurnRecord): boolean {
     return Number.isFinite(this.clock().getTime()) && turn.availability === 'available' && (turn.lifecycle === 'running'

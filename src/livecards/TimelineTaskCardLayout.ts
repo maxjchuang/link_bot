@@ -142,7 +142,7 @@ export function withTimelineTaskDetails(base: Record<string, any>, snapshot = em
     const selected = count ? visible.slice(-count) : [];
     const thinking = !terminal && (snapshot.status === 'pending' || snapshot.status === 'available' && timeline !== undefined && total === 0);
     if (thinking) content.push(markdown('<font color="grey">正在思考…</font>'));
-    else if (snapshot.status !== 'available') content.push(markdown(snapshot.status === 'pending' ? '等待执行记录。'
+    else if (snapshot.status !== 'available') content.push(markdown(snapshot.status === 'pending' ? '执行记录暂不可用。'
       : snapshot.status === 'expired' ? '执行记录已过期或清理。' : '执行记录暂不可用或无法核验当前会话的发布范围。'));
     else if (!timeline) content.push(markdown('有序执行记录暂不可用。'));
     else {
@@ -153,7 +153,9 @@ export function withTimelineTaskDetails(base: Record<string, any>, snapshot = em
     const timelineRegion = section(content.map((row,index)=>row.element_id ? row :
       {...row,element_id:`nt_${itemId(`${row.tag}:${index}`)}`}), 'default', 'timeline_content') as Record<string, any>;
     timelineRegion.columns[0].element_id = 'timeline_items';
-    const panel = thinking ? section([timelineRegion], 'default', 'turn_timeline') : { tag: 'collapsible_panel', element_id: 'turn_timeline', expanded: !terminal,
+    const noRecords = terminal && (snapshot.status === 'pending' || snapshot.status === 'available' && total === 0);
+    const panel = noRecords ? section([], 'default', 'turn_timeline')
+      : thinking ? section([timelineRegion], 'default', 'turn_timeline') : { tag: 'collapsible_panel', element_id: 'turn_timeline', expanded: !terminal,
       header: foldHeader({ tag: 'plain_text', content: terminal ? `用时 ${duration(options.elapsedMs)} · 查看执行过程` : '执行过程' }),
       padding: '0px', elements: [timelineRegion] };
     const card = { ...shell, body: { ...base.body, vertical_spacing: '0px', elements: [primaryRegion, panel,

@@ -7,6 +7,22 @@ import { TurnDetailRecorder } from '../../src/details/TurnDetailRecorder.js';
 import { createTmpDir } from '../helpers/tmp.js';
 
 describe('App Server detail sink', () => {
+  it('records ordinary group commands without requiring a topic', async () => {
+    const store = new SqliteTurnDetailStore(join(await createTmpDir(), 'state.sqlite'));
+    const files = new DetailResourceStore(join(await createTmpDir(), 'details'));
+    const sink = new AppServerTurnDetailSink(store, new TurnDetailRecorder(store, files));
+    const identity = {ownerKind: 'task_platform' as const, taskId: 'group-task', localTurnId: 'local'};
+    try {
+      sink.accepted({...identity, userId: 'member', target: {chatId: 'group', chatType: 'group'}});
+      sink.bind(identity.taskId, 'thread', 'remote');
+      sink.event({type: 'item.completed', taskId: identity.taskId, threadId: 'thread', turnId: 'remote',
+        item: {id: 'cmd', type: 'commandExecution', command: 'check', status: 'completed', exitCode: 0, aggregatedOutput: 'done'}}, 'command');
+      expect(store.getTurn(identity)?.scope).toEqual({kind: 'shared_group', chatId: 'group'});
+      expect(store.listEntries(identity)).toHaveLength(1);
+      sink.finish(identity.taskId, identity.localTurnId, 'completed');
+      expect(store.getTurn(identity)?.lifecycle).toBe('completed');
+    } finally {store.close();}
+  });
   it('binds private and topic scopes to platform identities and leaves execution payloads untouched', async () => {
     const root = await createTmpDir();
     const store = new SqliteTurnDetailStore(join(root, 'state.sqlite'));

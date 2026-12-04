@@ -14,7 +14,7 @@ export class DetailAccessPolicy {
   async requireRead(scope: DetailScope, actor: DetailReadContext): Promise<void> {
     const check = (allowed: boolean) => { if (!allowed) throw new Error('access_denied'); };
     try {
-      check(scope.kind === 'private_user' || scope.kind === 'shared_group_topic');
+      check(scope.kind === 'private_user' || scope.kind === 'shared_group_topic' || scope.kind === 'shared_group');
       check(Boolean(actor.userId && actor.sourceMessageId));
       if (scope.kind === 'private_user') check(actor.userId === scope.userId);
       const source = await this.port.resolveSource(actor.sourceMessageId);
@@ -23,6 +23,8 @@ export class DetailAccessPolicy {
       if (scope.kind === 'shared_group_topic') {
         if (source.chatType !== 'group' || source.topicId !== scope.topicId || await this.port.isGroupMember(scope.chatId, actor.userId) !== true
           || await this.port.canReadTopic(scope.chatId, scope.topicId, actor.userId) !== true) throw new Error('access_denied');
+      } else if (scope.kind === 'shared_group') {
+        check(source.chatType === 'group' && !source.topicId && await this.port.isGroupMember(scope.chatId, actor.userId) === true);
       } else check(source.chatType === 'private' && !source.topicId);
     } catch (error) {
       // API/schema failures still fail closed, but are not evidence that the actor was denied.
