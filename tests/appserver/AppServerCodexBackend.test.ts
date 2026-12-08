@@ -9,6 +9,16 @@ import {
 } from '../../src/appserver/AppServerCodexBackend.js';
 
 describe('AppServerCodexBackend', () => {
+  it('sets explicit full-access parameters on native start and resume despite old default args', async () => {
+    const h = new RuntimeHarness(), backend = h.backend(undefined, undefined, true);
+    const input = {taskId: 'host', cwd: '/tmp', args: ['--sandbox=workspace-write', '--ask-for-approval', 'on-request']};
+    await backend.startTask(input);
+    expect(h.requestsFor('thread/start')[0]?.params).toMatchObject({sandbox: 'danger-full-access', approvalPolicy: 'never'});
+    await backend.stopTask('host');
+    await backend.resumeTask({...input, threadId: 'thread_1'});
+    expect(h.requestsFor('thread/resume')[0]?.params).toMatchObject({sandbox: 'danger-full-access', approvalPolicy: 'never'});
+    await backend.stopTask('host');
+  });
   it('rejects a missing or changed steer target before sending any RPC', async () => {
     const harness = new RuntimeHarness();
     const backend = harness.backend();
@@ -514,8 +524,9 @@ class RuntimeHarness {
   backend(
     protocolWarning?: (warning: import('../../src/appserver/AppServerCodexBackend.js').AppServerProtocolWarning) => void,
     threadDefaults?: Record<string, unknown>,
+    fullAccess = false,
   ): AppServerCodexBackend {
-    return new AppServerCodexBackend({ command: 'codex-test', runtimeFactory: this.factory, protocolWarning, threadDefaults });
+    return new AppServerCodexBackend({ command: 'codex-test', runtimeFactory: this.factory, protocolWarning, threadDefaults, fullAccess });
   }
 
   requestsFor(method: string): Array<Record<string, unknown>> {

@@ -307,8 +307,8 @@ export class MediaService {
         ? `/workspace/.linkbot/tasks/${safeTaskSegment(task.id)}/outbox/`
         : `/workspace/tasks/${safeTaskSegment(task.id)}/.linkbot/outbox/`
       : '/workspace/.linkbot/outbox/';
-    if ((!input.path.startsWith(taskOutboxPrefix)
-      && !input.path.startsWith('/workspace/.linkbot/artifacts/')) || input.path.includes('/../')) {
+    if (task.runtimeMode !== 'host-workspace' && ((!input.path.startsWith(taskOutboxPrefix)
+      && !input.path.startsWith('/workspace/.linkbot/artifacts/')) || input.path.includes('/../'))) {
       throw new Error('Artifacts may only be published from the current task outbox or workspace artifacts directory.');
     }
     const id = `att_${createHash('sha256').update(`${turnId}\0${input.path}`).digest('hex').slice(0, 24)}`;

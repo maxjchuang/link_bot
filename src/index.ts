@@ -54,9 +54,9 @@ export async function bootstrap(deps: BootstrapDeps = {}): Promise<void> {
   const config = await loadConfigFn(projectRoot);
   const userWhitelistManager = deps.userWhitelistManager ?? new UserWhitelistManager(projectRoot, config);
   if (!config.taskPlatformRollout.enabled) throw new Error('The App Server task platform must be enabled.');
-  if (!config.userSandboxes?.enabled || config.userSandboxes.legacyFallbackEnabled
+  if (config.execution?.mode !== 'host-workspace' && (!config.userSandboxes?.enabled || config.userSandboxes.legacyFallbackEnabled
     || (config.userSandboxes.enabledOwners.length > 0 && !(config.personalAgent?.enabled
-      && config.userSandboxes.enabledOwners.every(owner => owner === config.personalAgent!.ownerUserId))) || config.readyPool.enabled) {
+      && config.userSandboxes.enabledOwners.every(owner => owner === config.personalAgent!.ownerUserId))) || config.readyPool.enabled)) {
     throw new Error('User Sandbox must be enabled for all authorized owners with legacy fallback and task ready pool disabled.');
   }
   const logger = createAppLogger({ level: config.logLevel, sink: deps.logger ?? console });
@@ -202,6 +202,8 @@ export async function bootstrap(deps: BootstrapDeps = {}): Promise<void> {
     const modelCommand = config.personalAgent?.enabled ? modelManagementCommand(message.text) : undefined;
     if (modelCommand) message = {...message, text: modelCommand};
     const textWithoutMentions = message.text.replace(/^(?:@\S+(?:\s+|$))*/, '').trim();
+    if (config.execution && /^\/(?:project|projects|repo|repos|rebase-project|publish|review)(?:\s|$)/i.test(textWithoutMentions))
+      return {text: '不再需要选择或切换项目。请直接描述任务或提供仓库路径，代理会在本机 workspace 中处理。'};
     if (config.personalAgent?.enabled && message.userId !== config.personalAgent.ownerUserId && textWithoutMentions.startsWith('/')) {
       return {text: '当前仅向群成员开放普通任务请求；管理命令由所有者处理。', rendered: undefined};
     }

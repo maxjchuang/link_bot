@@ -185,11 +185,15 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
   const hostControl = optionalRecord(record.hostControl, 'hostControl');
   const media = optionalRecord(record.media, 'media');
   const executionProfiles = optionalRecord(codex?.executionProfiles, 'codex.executionProfiles');
-  if (!feishu || !output || !codex || !Array.isArray(record.projects)) {
+  const execution = optionalRecord(record.execution, 'execution');
+  const hostWorkspace = execution.mode === 'host-workspace';
+  if (execution.mode !== undefined && !hostWorkspace) throw new Error('Invalid config field: execution.mode');
+  if (record.projects !== undefined && !Array.isArray(record.projects)) throw Error('Invalid config field: projects');
+  if (!feishu || !output || !codex || (!hostWorkspace && !Array.isArray(record.projects))) {
     throw new Error('Invalid config structure');
   }
 
-  const projects = record.projects.map((project) => normalizeProject(project, projectRoot));
+  const projects = (Array.isArray(record.projects) ? record.projects : []).map((project) => normalizeProject(project, projectRoot));
   const ids = new Set<string>();
   for (const project of projects) {
     if (ids.has(project.id)) {
@@ -210,7 +214,7 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
     socketPath: resolve(projectRoot, optionalString(hostControl.socketPath, '.link-bot/host-control.sock', 'hostControl.socketPath')),
     managerProcessName: optionalString(hostControl.managerProcessName, 'link-bot-host-manager', 'hostControl.managerProcessName'),
   };
-  if (normalizedHostControl.enabled && !projects.some((project) => project.id === normalizedHostControl.projectId)) {
+  if (!hostWorkspace && normalizedHostControl.enabled && !projects.some((project) => project.id === normalizedHostControl.projectId)) {
     throw new Error(`Invalid config field: hostControl.projectId: project not found: ${normalizedHostControl.projectId}`);
   }
   if (normalizedHostControl.adminUsers.some((userId) => !normalizedUpgrade.adminUsers.includes(userId))) {
@@ -231,6 +235,8 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
     throw new Error('Invalid config field: botGlobalMemory requires managedMemory and at least one administrator');
   }
   const config: BotConfig = {
+    ...(hostWorkspace ? {execution: {mode: 'host-workspace' as const,
+      workspaceRoot: resolve(projectRoot, requireString(execution.workspaceRoot, 'execution.workspaceRoot'))}} : {}),
     personalAgent: normalizePersonalAgent(optionalRecord(record.personalAgent, 'personalAgent')),
     feishu: {
       appId: requireString(feishu.appId, 'feishu.appId'),
@@ -320,6 +326,8 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
     },
   };
   validatePersonalAgent(config);
+  if (hostWorkspace && (!config.personalAgent?.enabled || !config.taskPlatformRollout.conversationScopedTasks))
+    throw Error('Host workspace requires personalAgent and conversationScopedTasks.');
   return config;
 }
 
@@ -346,8 +354,8 @@ function validatePersonalAgent(config: BotConfig): void {
     throw new Error('Invalid config field: personalAgent conflicts with administrative identities');
   }
   const sandbox = config.userSandboxes;
-  if (config.runtime?.backend !== 'app-server' || !sandbox?.enabled || sandbox.legacyFallbackEnabled
-    || sandbox.enabledOwners.length > 0 && !sandbox.enabledOwners.includes(owner)) {
+  if (config.runtime?.backend !== 'app-server' || config.execution?.mode !== 'host-workspace' && (!sandbox?.enabled || sandbox.legacyFallbackEnabled
+    || sandbox.enabledOwners.length > 0 && !sandbox.enabledOwners.includes(owner))) {
     throw new Error('Invalid config field: personalAgent requires an available owner user sandbox without legacy fallback');
   }
   if (config.restrictUsers && !config.allowedUsers.includes(owner)) {

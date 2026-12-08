@@ -18,7 +18,7 @@ const RESOLUTION_DEADLINE_MS = 10_000;
 const MAX_PARSE_LINE_LENGTH = 16_384;
 
 export class SourceReferenceService {
-  constructor(private readonly inspector: SourceReferenceInspector) {}
+  constructor(private readonly inspector: SourceReferenceInspector, private readonly nativePaths = false) {}
 
   async resolveMarkdown(taskId: string, markdown: string): Promise<string> {
     const deadline = Date.now() + RESOLUTION_DEADLINE_MS;
@@ -52,8 +52,8 @@ export class SourceReferenceService {
         let next = '';
         let cursor = 0;
         for (const match of markdownLinks(segment.text)) {
-          const target = parseLocalSourceTarget(match.href);
-          if (!target && !isLocalLinkTarget(match.href)) continue;
+          const target = parseLocalSourceTarget(match.href, this.nativePaths);
+          if (!target && !isLocalLinkTarget(match.href, this.nativePaths)) continue;
           next += segment.text.slice(cursor, match.start);
           cursor = match.end;
           const label = match.label;
@@ -112,11 +112,12 @@ async function inspectBeforeDeadline(
   });
 }
 
-export function parseLocalSourceTarget(value: string): { path: string; line?: number } | undefined {
+export function parseLocalSourceTarget(value: string, nativePaths = false): { path: string; line?: number } | undefined {
   let path = unwrapMarkdownTarget(value);
   if (/^https?:\/\/workspace\//i.test(path)) path = path.replace(/^https?:\/\/workspace/i, '/workspace');
   if (/^file:\/\/\/workspace\//i.test(path)) path = path.replace(/^file:\/\//i, '');
-  if (!path.startsWith('/workspace/') || path.split('/').includes('..')) return undefined;
+  if (nativePaths && /^file:\/\/\//i.test(path)) path = path.replace(/^file:\/\//i, '');
+  if (!(nativePaths ? /^\/(?!\/)/.test(path) : path.startsWith('/workspace/')) || path.split('/').includes('..')) return undefined;
   const match = /^(.*?)(?::([1-9]\d{0,6}))?$/.exec(path);
   if (!match?.[1]) return undefined;
   return { path: match[1], ...(match[2] ? { line: Number(match[2]) } : {}) };
@@ -223,7 +224,8 @@ function splitInlineCode(line: string): Array<{ text: string; code: boolean }> {
   return segments;
 }
 
-function isLocalLinkTarget(value: string): boolean {
+function isLocalLinkTarget(value: string, nativePaths = false): boolean {
+  if (nativePaths && /^(?:\/(?!\/)|file:\/\/\/)/i.test(unwrapMarkdownTarget(value))) return true;
   return /^(?:\/workspace\/|https?:\/\/workspace\/|file:\/\/\/workspace\/)/i.test(unwrapMarkdownTarget(value));
 }
 

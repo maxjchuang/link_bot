@@ -1,6 +1,6 @@
 export const MEDIA_TOOL_REVISION = 1;
 
-export function mediaDynamicTools(): Array<Record<string, unknown>> {
+export function mediaDynamicTools(host = false): Array<Record<string, unknown>> {
   return [{
     type: 'namespace', name: 'artifacts',
     description: 'Publish generated files back to the current Link Bot conversation without changing the target chat.',
@@ -10,7 +10,8 @@ export function mediaDynamicTools(): Array<Record<string, unknown>> {
         'Register one generated file for delivery to the current Feishu conversation.',
         'Use this when the user asks you to send, attach, return, or provide a generated image or downloadable file.',
         'Always publish generated Markdown design documents as file attachments, even when the user did not explicitly ask for an attachment. Do not return local Markdown links.',
-        'Publish an existing file from /workspace/.linkbot/artifacts/ directly, or place any other file in the current task .linkbot/outbox directory first.',
+        host ? 'Publish an explicitly requested deliverable using its absolute host path. Never upload unrelated files or credentials.'
+          : 'Publish an existing file from /workspace/.linkbot/artifacts/ directly, or place any other file in the current task .linkbot/outbox directory first.',
         'Call this once per file before your final answer. A local path or Markdown image link does not send the file.',
         'The target conversation is selected by Link Bot and cannot be changed.',
         'Do not claim that a file was registered unless this tool succeeds.',
@@ -30,6 +31,7 @@ export function mediaDynamicTools(): Array<Record<string, unknown>> {
 }
 
 export function mediaDeliveryGuidance(taskId: string, runtimeMode: string | undefined, sandboxWorkspaceLayout?: 'project'): string {
+  if (runtimeMode === 'host-workspace') return '<manager_media_delivery>Use artifact_publish once per explicitly requested deliverable before the final answer. Use its absolute host path. Never auto-upload the workspace, credentials or unrelated files. A local path is not a delivered attachment.</manager_media_delivery>';
   const safeTaskId = taskId.replace(/[^A-Za-z0-9_.-]/g, '-').slice(0, 120);
   const outbox = runtimeMode === 'user-sandbox'
     ? sandboxWorkspaceLayout === 'project'

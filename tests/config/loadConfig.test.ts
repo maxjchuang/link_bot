@@ -24,6 +24,17 @@ function validConfig(overrides: Record<string, unknown> = {}): Record<string, un
 }
 
 describe('loadConfig', () => {
+  it('loads host workspace without projects, a user sandbox, or a host-control project', async () => {
+    const root = await createTmpDir();
+    await writeConfig(root, validConfig({execution: {mode: 'host-workspace', workspaceRoot: 'workspace'}, projects: undefined,
+      personalAgent: {enabled: true, ownerUserId: 'ou_1'}, upgrade: {adminUsers: ['ou_1']},
+      runtime: {backend: 'app-server'}, userSandboxes: {enabled: false},
+      taskPlatformRollout: {conversationScopedTasks: true}, hostControl: {enabled: true, adminUsers: ['ou_1']}}));
+    const config = await loadConfig(root);
+    expect(config.projects).toEqual([]);
+    expect(config.execution?.workspaceRoot).toBe(join(root, 'workspace'));
+    expect(config.userSandboxes?.enabled).toBe(false);
+  });
   it('accepts an explicit generic Git endpoint from local configuration',async()=>{
     const root=await createTmpDir();await writeConfig(root,validConfig({projects:[{id:'repo',name:'Repo',path:'.',sandboxCloneUrl:'git@source.example:team/repo.git'}]}));
     expect((await loadConfig(root)).projects[0]?.sandboxCloneUrl).toBe('git@source.example:team/repo.git');

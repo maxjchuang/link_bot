@@ -11,6 +11,15 @@ import { createTmpDir } from '../helpers/tmp.js';
 const execFileAsync = promisify(execFile);
 
 describe('SourceReferenceService', () => {
+  it('handles native absolute source paths without leaving inaccessible host links', async () => {
+    const inspect = vi.fn(async () => ({fileName: 'repo/app.ts', line: 12,
+      permalink: 'https://github.com/example/repo/blob/abc/app.ts#L12'}));
+    const native = new SourceReferenceService({inspect}, true);
+    expect(await native.resolveMarkdown('task', '[source](/home/agent/workspace/repo/app.ts:12)')).toContain('https://github.com/example/repo');
+    expect(inspect).toHaveBeenCalledWith('task', '/home/agent/workspace/repo/app.ts', 12);
+    expect(await native.resolveMarkdown('task', '[file](file:///home/agent/workspace/report.md)')).not.toContain('file:///');
+    expect(parseLocalSourceTarget('//example.com/path', true)).toBeUndefined();
+  });
   it('turns a confirmed container path into an immutable browser link', async () => {
     const inspect = vi.fn(async () => ({
       fileName: 'application/chatbot/service/task_model_notification.go', line: 210,

@@ -43,7 +43,7 @@ export function resolveTaskExecutionOwner(config: Pick<BotConfig, 'personalAgent
 export function assertTaskIdentityTransition(previous: TaskIdentityFields | undefined, next: TaskIdentityFields): void {
   const nextMode = checkedMode(next);
   if (nextMode === 'personal-agent'
-    && (!identifier(next.agentOwnerUserId) || next.agentOwnerUserId !== next.ownerUserId || next.runtimeMode !== 'user-sandbox')) {
+    && (!identifier(next.agentOwnerUserId) || next.agentOwnerUserId !== next.ownerUserId || !['user-sandbox','host-workspace'].includes(next.runtimeMode ?? ''))) {
     throw new Error('agent_task_identity_invalid');
   }
   if (nextMode === 'legacy' && next.agentOwnerUserId !== undefined) throw new Error('agent_task_identity_invalid');
@@ -86,7 +86,7 @@ export function resolveAgentExecutionIdentity(input: AgentExecutionIdentityInput
   const owner = config.personalAgent.ownerUserId;
   if (!identifier(owner) || !identifier(task.agentOwnerUserId)) throw new Error('agent_execution_owner_missing');
   if (task.agentOwnerUserId !== owner || task.ownerUserId !== owner) throw new Error('agent_execution_owner_mismatch');
-  if (task.runtimeMode !== 'user-sandbox') throw new Error('agent_execution_sandbox_required');
+  if (!['user-sandbox','host-workspace'].includes(task.runtimeMode ?? '')) throw new Error('agent_execution_runtime_required');
   if (scope.status !== 'canonical') throw new Error('agent_identity_scope_not_canonical');
   if (audience.chatType === 'private' && requesterUserId !== owner) throw new Error('agent_identity_private_owner_required');
   if (audience.chatType === 'group' && (!Number.isSafeInteger(input.groupServiceVersion) || input.groupServiceVersion! < 1)) {

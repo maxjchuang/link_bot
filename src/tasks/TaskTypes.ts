@@ -6,14 +6,15 @@ import type { TaskActorContext } from '../feishu/FeishuTaskController.js';
 import type { FeishuReplyTarget } from '../feishu/FeishuGateway.js';
 
 export type TaskRuntimeState = 'provisioning' | 'hot' | 'warming' | 'warm' | 'failed' | 'archived';
-export type TaskRuntimeMode = 'legacy-task-container' | 'user-sandbox';
+export type TaskRuntimeMode = 'legacy-task-container' | 'user-sandbox' | 'host-workspace';
 export type TurnState = 'queued' | 'submitted' | 'running' | 'waiting_approval' | 'completed' | 'interrupted' | 'failed';
 export type TaskScope = 'private' | 'group' | 'topic' | 'legacy';
 export type TaskContextState = 'active' | 'archived' | 'failed';
 
 export interface TaskRecord {
+  hostMigration?: {operationId: string; sourceThreadId?: string; handoff: string};
   /** Durable ordinary group inputs, serialized within the existing shared task. */
-  pendingGroupRequests?: Array<{id: string; input: TaskActorContext & {text: string; inferFromContext?: boolean}; failure?: string}>;
+  pendingGroupRequests?: Array<{id: string; queuedAt?: string; input: TaskActorContext & {text: string; inferFromContext?: boolean}; failure?: string}>;
   /** Group grant at creation; re-enabling a group creates a new shared scope, not old queued work. */
   groupServiceVersion?: number;
   id: string;

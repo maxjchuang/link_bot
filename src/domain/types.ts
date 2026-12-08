@@ -226,6 +226,7 @@ export type PersonalAgentConfig =
   | { enabled: true; ownerUserId: string };
 
 export interface BotConfig {
+  execution?: {mode: 'host-workspace'; workspaceRoot: string};
   /** Absent on legacy callers/configurations; normalization defaults to disabled. */
   personalAgent?: PersonalAgentConfig;
   feishu: {

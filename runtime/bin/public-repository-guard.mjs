@@ -308,7 +308,7 @@ export function main(args=process.argv.slice(2)){
     const r=spawnSync(gitBinary,argv,{env,stdio:'inherit'});process.exitCode=r.status??1;return;
   }
   if(mode==='--run-gh'){
-    const binary='/usr/local/libexec/gh';checkGh(rest,process.cwd(),binary);
+    const binary=process.env.LINK_BOT_REAL_GH??'/usr/local/libexec/gh';checkGh(rest,process.cwd(),binary);
     const r=spawnSync(binary,rest,{env,stdio:'inherit'});process.exitCode=r.status??1;return;
   }
   fail('unknown_guard_mode');

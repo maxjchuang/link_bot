@@ -85,6 +85,7 @@ export class FeishuTaskController {
     private readonly diskOperations?: DiskControlOperations,
     private readonly readModelCatalog?: () => Promise<CodexModelCatalog>,
     private readonly detailController?: { handle(input: FeishuIncomingCardAction & { action: import('./FeishuCardActions.js').TurnDetailCardAction }): Promise<FeishuOutgoingReply> },
+    private readonly hostWorkspace = false,
   ) {}
 
   async handleMessage(message: FeishuIncomingMessage): Promise<FeishuOutgoingReply> {
@@ -106,6 +107,10 @@ export class FeishuTaskController {
       return response ?? { text: '' };
     }
     const [command, ...args] = trimmed.slice(1).split(/\s+/);
+    if (this.hostWorkspace && command?.toLowerCase() === 'disk')
+      return {text: '当前使用本机 workspace，不运行 Docker 清理器。请直接说明要盘点的本机目录；删除操作需明确指定范围。'};
+    if (this.hostWorkspace && ['project','projects','repo','repos','rebase-project','publish','review'].includes(command?.toLowerCase() ?? ''))
+      return {text: '不再需要选择或切换项目。请直接描述任务或提供仓库路径，代理会在本机 workspace 中处理。'};
     switch (command?.toLowerCase()) {
       case 'project': {
         if (args[0] === 'switch' && args.length === 2 && this.operations.switchProject)
@@ -269,6 +274,8 @@ export class FeishuTaskController {
   }
 
   async handleCardAction(input: FeishuIncomingCardAction): Promise<FeishuOutgoingReply> {
+    if (this.hostWorkspace && /^(?:project_|repository_|task_publish)/.test(input.action.kind))
+      return {text: '旧项目管理卡片已停用，请直接描述任务或提供仓库路径。'};
     const actor = actorContext(input);
     const action = input.action;
     if (action.kind === 'turn_detail') return this.detailController?.handle({ ...input, action }) ?? { text: '详情功能当前未启用。' };

@@ -125,6 +125,8 @@ export interface TaskPublishBroker {
 }
 
 export class TaskPlatformService implements TaskControlOperations {
+  private closing = false;
+  suspendDispatch(): void {this.closing = true;}
   private inspectProjectImport?: (ownerId:string,localPath:string,repositoryUrl:string) => Promise<
     Pick<DynamicProjectRecord,'provider'|'providerRepoId'|'namespace'|'name'|'cloneUrl'|'defaultBranch'> & {localPath:string}
   >;
@@ -138,6 +140,7 @@ export class TaskPlatformService implements TaskControlOperations {
   }
 
   async runtime(input: TaskActorContext & { upgrade: boolean }): Promise<string> {
+    if (this.config.execution) return `当前使用本机 workspace：${this.config.execution.workspaceRoot}。运行环境随 LinkBot 部署更新，不使用用户容器。`;
     if (!this.sandboxRuntimeControl) return '沙箱运行时管理不可用。';
     if (!input.upgrade) return this.sandboxRuntimeControl.status(input.userId);
     return this.store.withTaskLock(`sandbox-runtime:${input.userId}`, async () => {
@@ -201,6 +204,7 @@ export class TaskPlatformService implements TaskControlOperations {
       }
     }
     for (const task of this.store.listTasks()) {
+      if (this.config.execution && task.runtimeMode !== 'host-workspace') continue;
       const quarantineLegacy = task.identityMode !== 'personal-agent' && Boolean(this.config.personalAgent?.ownerUserId)
         && (this.config.personalAgent?.enabled || task.ownerUserId !== this.config.personalAgent?.ownerUserId);
       if (task.identityMode !== 'personal-agent' && !quarantineLegacy) continue;
@@ -563,6 +567,10 @@ export class TaskPlatformService implements TaskControlOperations {
     projectId?: string; mode?: 'chat' | 'project'; baseRef?: string; workspacePlan?: WorkspacePlan; blank?: boolean; runtimeOnly?: boolean;
     reuseRuntimeOnly?: boolean;
   }): Promise<{ taskId: string; contextId?: string }> {
+    if (this.config.execution) {
+      if (!this.config.personalAgent?.enabled) throw Error('Host workspace requires the fixed agent owner.');
+      return this.createChatTask(input);
+    }
     const executionOwner = this.conversationTasks.executionOwnerFor(input);
     if (this.config.personalAgent?.enabled && !this.config.taskPlatformRollout.conversationScopedTasks)
       throw new Error('Personal-agent mode requires conversation-scoped tasks.');
@@ -803,7 +811,8 @@ export class TaskPlatformService implements TaskControlOperations {
     input: TaskActorContext,
     fixedExecutionProfile?: ReturnType<typeof completeExecutionProfile>,
   ): Promise<{ taskId: string }> {
-    const result = await this.conversationTasks.getOrCreate({ ...input, mode: 'chat', runtimeMode: 'user-sandbox' });
+    const result = await this.conversationTasks.getOrCreate({ ...input, mode: 'chat', runtimeMode: this.config.execution ? 'host-workspace' : 'user-sandbox' });
+    if (this.config.execution && result.task.runtimeMode !== 'host-workspace') throw Error('此会话需要先完成宿主机迁移，原任务及历史已保留。');
     if (taskMode(result.task) !== 'chat') throw new Error('This topic is already bound to a project.');
     this.conversationTasks.authorize(result.task.id, input.userId, 'context', input.groupServiceVersion);
     await this.store.withTaskLock(result.task.id, async () => {
@@ -1099,6 +1108,7 @@ export class TaskPlatformService implements TaskControlOperations {
   private async resumeUndeliveredFollowups(taskId: string): Promise<void> {
     await this.store.withTaskLock(taskId, async () => {
       const task = this.store.getTask(taskId);
+      if (this.config.execution && task?.runtimeMode !== 'host-workspace') return;
       if (!task || task.projectBindContinuation || task.pendingProjectBind || !this.taskIsIdle(taskId)) return;
       const admissions = this.store.listInboundAdmissions('unknown').filter(admission => admission.taskId === taskId
         && admission.action === 'steer' && admission.error === `Codex task has no active turn: ${taskId}`);
@@ -1699,6 +1709,7 @@ export class TaskPlatformService implements TaskControlOperations {
   }
 
   async send(input: TaskActorContext & { text: string; inferFromContext?: boolean }): Promise<FeishuOutgoingReply | undefined> {
+    if (this.closing) throw Error('Task service is shutting down; retry after restart.');
     if (this.runtimeUpgradeOwners.has(input.userId)) return { text: '你的沙箱正在升级，请完成后再继续任务。' };
     const task = this.resolveCurrentTask(input);
     if (task?.projectId && this.store.getDynamicProject(task.projectId)?.state === 'suspended') {
@@ -1768,6 +1779,14 @@ Retry the original business operation directly. Do not start another authorizati
       && !(this.config.taskPlatformRollout.projectSwitchingEnabled && existing.task.pendingProjectBind.switch
         && existing.task.pendingProjectBind.status==='requested')) {
       return { text: `项目 ${existing.task.pendingProjectBind.projectId} 仍在绑定中（${existing.task.pendingProjectBind.status}）。请稍后重试。` };
+    }
+    if (this.config.execution) {
+      const task = this.conversationTasks.resolve(input)?.task;
+      if (!task?.codexThreadId) await this.createTask(input);
+      const selected = this.requireCurrentTask(input);
+      if (selected.runtimeMode !== 'host-workspace') throw Error('Historical task requires explicit host migration.');
+      return this.store.withTaskLock('host-workspace:dispatch', () =>
+        this.store.withTaskLock(selected.id, () => this.sendLocked(dispatchInput)));
     }
     if (this.config.taskPlatformRollout.conversationScopedTasks) {
       const conversation = this.conversationTasks.resolve(input);
@@ -1958,8 +1977,11 @@ Retry the original business operation directly. Do not start another authorizati
   }): Promise<FeishuOutgoingReply | undefined> {
     if (this.runtimeUpgradeOwners.has(input.userId)) return { text: '你的沙箱正在升级，请完成后再继续任务。' };
     let task = this.requireCurrentTask(input);
+    if (this.config.execution && input.internalOperationId && this.store.listTasks().some(other =>
+      other.id !== task.id && other.runtimeMode === 'host-workspace' && other.activeTurnId))
+      throw Error('Host workspace is busy; continuation remains pending.');
     task = this.enforceRestrictedExecutionProfile(task, input.userId);
-    const transparentSandbox = task.runtimeMode === 'user-sandbox';
+    const transparentSandbox = task.runtimeMode === 'user-sandbox' || task.runtimeMode === 'host-workspace';
     const messageEventKey = input.idempotencyEventKey
       ?? (input.messageId ? `user-message:${input.messageId}` : undefined);
     // Internal continuations retain message provenance, but never rebind ingress.
@@ -1985,18 +2007,22 @@ Retry the original business operation directly. Do not start another authorizati
       return undefined;
     }
     if (task.identityMode === 'personal-agent' && input.chatType === 'group' && !input.internalOperationId) {
-      const active = task.activeTurnId ? this.store.getTurn(task.activeTurnId) : undefined;
-      const supplementsActive = active && !isTerminal(active) && active.createdBy === input.userId
+      const activeTask = this.config.execution
+        ? this.store.listTasks().find(candidate => candidate.runtimeMode === 'host-workspace' && candidate.activeTurnId)
+        : task;
+      const active = activeTask?.activeTurnId ? this.store.getTurn(activeTask.activeTurnId) : undefined;
+      const supplementsActive = active && active.taskId === task.id && !isTerminal(active) && active.createdBy === input.userId
         && Boolean(input.rootId && input.rootId === active.sourceMessageId);
       if (!input.queuedGroupRequestId && !supplementsActive && (active && !isTerminal(active)
-        || task.pendingGroupRequests?.some(request => !request.failure))) {
+        || (this.config.execution ? this.store.listTasks().some(candidate => candidate.runtimeMode === 'host-workspace' && candidate.pendingGroupRequests?.some(request => !request.failure))
+          : task.pendingGroupRequests?.some(request => !request.failure)))) {
         const id = input.messageId ?? `group-request:${randomUUID()}`;
         if (!task.pendingGroupRequests?.some(request => request.id === id)) {
           const {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
             groupServiceVersion, text, inferFromContext} = input;
           this.store.db.transaction(() => {
             this.store.updateTask(task.id, current => ({...current, pendingGroupRequests: [...(current.pendingGroupRequests ?? []),
-              {id, input: {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
+              {id, queuedAt: this.clock().toISOString(), input: {chatId, chatType, userId, topicId, messageId, rootId, createdAt, resources, taskPurpose,
                 groupServiceVersion, text, inferFromContext}}]}));
             if (messageEventKey) this.store.appendTurnEvent({taskId: task.id, eventKey: messageEventKey,
               eventType: 'user.queued', payload: {messageId: input.messageId, userId: input.userId}, createdAt: this.clock().toISOString()});
@@ -2248,11 +2274,14 @@ Retry the original business operation directly. Do not start another authorizati
         : undefined;
       const managerWorkspaceContext = [repositoryReconciliation?.promptContext, deterministicBaseSync.promptContext, planFailureContext]
         .filter((value): value is string => Boolean(value)).join('\n');
-      const chatModeContext = taskMode(task) === 'chat'
+      const chatModeContext = task.runtimeMode === 'host-workspace'
+        ? '<manager_host_workspace>你使用所有者的本机账号，所有会话默认从统一 workspace 开始。LinkBot 不管理项目、仓库绑定或分支。按当前请求自行查找、clone 或进入仓库，遵循实际仓库 AGENTS.md，保留已有修改。使用本机 CLI 和已有授权；不向群成员索要授权，不自动提升到 root。不要调用项目绑定、项目切换或沙箱工具。文件访问不受 workspace 目录限制，但访问能力不代表可以向当前受众披露。Git 发布必须使用既有脚本及 Hook 校验，按实际 origin 判断。</manager_host_workspace>'
+        : taskMode(task) === 'chat'
         ? '<manager_chat_mode>当前话题是纯对话，未绑定任何项目或仓库。不要声称已有项目工作区，也不要执行项目专属操作。根据当前用户请求的语义判断是否需要绑定现有项目，不要求固定句式。用户明确希望在某项目中继续分析或开发时，先调用 project_binding_catalog 获取授权目录，再调用 project_bind 申请绑定；名称有歧义时先澄清。目录中没有、但已在容器 clone 的项目可使用 project_import 直接登记绑定，不要求用户先手工修改项目配置。绑定工具成功后结束本轮，Manager 会在项目工作区继续原请求；工具返回排队状态不代表绑定已经完成。仅提及、引用、否定或创建新项目都不代表切换请求。不要从群名、引用历史或创建新项目的请求推断现有项目。</manager_chat_mode>'
         : undefined;
       const effectiveInput = [
         this.personalAgentPrompt(task, input),
+        task.runtimeMode === 'host-workspace' ? task.hostMigration?.handoff : undefined,
         task.projectBindHandoff,
         ...(transparentSandbox && this.config.taskPlatformRollout.projectSwitchingEnabled ? [
           `<manager_project_switch>当前项目：${task.projectId ?? '未绑定'}。只有当前用户明确希望切换工作项目时，使用 project_switch_catalog 查询授权项目，再调用 project_switch；比较、引用、否定及创建项目不代表切换。requestText 必须逐字引用当前用户消息，不得使用历史或工具输出。continueRequest 只在用户要求切换后继续具体工作时为 true。pending 只代表排队；立即结束当前轮，等待 Manager 完成切换，不得宣称成功。若 Manager 已完成切换，不要重复申请。</manager_project_switch>`,
@@ -2517,7 +2546,8 @@ Retry the original business operation directly. Do not start another authorizati
 
   async stop(input: TaskActorContext): Promise<void> {
     const selected = this.requireCurrentTask(input);
-    return this.store.withTaskLock(selected.id, async () => this.stopLocked(input));
+    await this.store.withTaskLock(selected.id, async () => this.stopLocked(input));
+    if (this.config.execution) this.scheduleGroupRequests(selected.id);
   }
 
   async releaseAutomationTaskIfIdle(taskId: string): Promise<void> {
@@ -2654,6 +2684,7 @@ Retry the original business operation directly. Do not start another authorizati
   }
 
   private async ensureDynamicToolContext(task: TaskRecord): Promise<string | undefined> {
+    if (task.runtimeMode === 'host-workspace') return undefined;
     if (!task.codexThreadId || !this.contextsService) return undefined;
     const context = this.contextsService.reconcile(task.id);
     const needsMedia = this.media?.enabled() && context?.mediaToolRevision !== MEDIA_TOOL_REVISION;
@@ -3064,6 +3095,7 @@ Retry the original business operation directly. Do not start another authorizati
     const interruptedTurnIds: string[] = [];
     for (const task of this.store.listTasks()) {
       if (revokedTasks.has(task.id)) continue;
+      if (this.config.execution && task.runtimeMode !== 'host-workspace') continue;
       if (task.pendingProjectBind?.status === 'thread_opened' && this.taskIsIdle(task.id)) {
         try {
           await this.resumePendingProjectBind(task.id);
@@ -3090,7 +3122,7 @@ Retry the original business operation directly. Do not start another authorizati
         try {
           const authoritativeContext = this.contextsService?.reconcile(task.id);
           const project = taskMode(task) === 'chat' ? undefined : this.projectForTask(task);
-          const runtime = task.runtimeMode === 'user-sandbox'
+          const runtime = task.runtimeMode === 'user-sandbox' || task.runtimeMode === 'host-workspace'
             ? await this.provisioner.resume(task, project, this.runtimeRepositories(task.id))
             : undefined;
           const opened = await this.backend.resumeTask({
@@ -3113,7 +3145,7 @@ Retry the original business operation directly. Do not start another authorizati
           let continuationActiveTurnId: string | undefined;
           for (const turn of this.store.listTurnsByTask(task.id).filter((candidate) => !isTerminal(candidate))) {
             const remote = remoteTurns.get(turn.codexTurnId ?? turn.id);
-            if (turn.internalOperationId && turn.submissionPhase !== 'prepared') {
+            if ((turn.internalOperationId || task.runtimeMode === 'host-workspace') && turn.submissionPhase !== 'prepared') {
               if (remote?.status === 'inProgress') {
                 await this.backend.restoreActiveTurn?.(task.id, remote.id);
                 this.store.updateTurn(turn.id, current => ({ ...current, state: 'running', submissionPhase: 'accepted', updatedAt: now }));
@@ -3141,7 +3173,7 @@ Retry the original business operation directly. Do not start another authorizati
               });
             } else {
               interruptedTurnIds.push(turn.id);
-              if (state === 'interrupted' && turn.state === 'running' && !turn.internalOperationId
+              if (task.runtimeMode !== 'host-workspace' && state === 'interrupted' && turn.state === 'running' && !turn.internalOperationId
                 && turn.failure !== 'owner_operation_deferred') retryableTurns.push(turn);
             }
           }
@@ -3195,7 +3227,7 @@ Retry the original business operation directly. Do not start another authorizati
       }));
       if (nextState === 'warm') warmedTaskIds.push(task.id); else failedTaskIds.push(task.id);
     }
-    for (const task of this.store.listTasks().filter((candidate) => candidate.pendingProjectBind || candidate.projectBindContinuation)) {
+    for (const task of this.store.listTasks().filter((candidate) => !this.config.execution && (candidate.pendingProjectBind || candidate.projectBindContinuation))) {
       try {
         await this.resumePendingProjectBind(task.id);
       } catch (error) {
@@ -3306,6 +3338,11 @@ Retry the original business operation directly. Do not start another authorizati
     const completionDeliveredByCard = await this.turnExperience?.event(experienceEvent) ?? false;
     if (event.type === 'backend.server_request' && event.method === 'item/tool/call') {
       const params = requireObject(event.params, 'dynamic tool params');
+      if (this.config.execution && typeof params.tool === 'string' && params.tool.startsWith('project_')) {
+        await this.backend.respondToServerRequest({taskId: event.taskId, generation: event.generation, requestId: event.requestId,
+          result: {success: false, contentItems: [{type: 'inputText', text: 'Project management is retired. Use native host tools in the workspace.'}]}});
+        return;
+      }
       if (params.tool === 'conversation_read') {
         await this.handleConversationHistoryToolCall(event);
         return;
@@ -4274,6 +4311,14 @@ Retry the original business operation directly. Do not start another authorizati
   }
 
   private scheduleGroupRequests(taskId: string): void {
+    if (this.closing) return;
+    if (this.config.execution) {
+      const next = this.store.listTasks().filter(task => task.runtimeMode === 'host-workspace')
+        .flatMap(task => (task.pendingGroupRequests ?? []).filter(request => !request.failure).map(request => ({taskId: task.id, request})))
+        .sort((a,b) => Date.parse(a.request.queuedAt ?? '1970-01-01') - Date.parse(b.request.queuedAt ?? '1970-01-01'))[0];
+      if (!next) return;
+      taskId = next.taskId;
+    }
     if (!this.store.getTask(taskId)?.pendingGroupRequests?.some(request => !request.failure)) return;
     const timer = setTimeout(() => {void this.resumeQueuedGroupRequests(taskId).catch(error => {
       if (this.store.db.open) this.audit('group_queue.resume_failed', {taskId, error: safeError(error)});
@@ -4283,8 +4328,14 @@ Retry the original business operation directly. Do not start another authorizati
 
   /** Also called by startup recovery. Unknown submissions stay fenced by their turn. */
   async resumeQueuedGroupRequests(taskId: string): Promise<void> {
-    if (!this.store.db.open) return;
+    if (this.closing || !this.store.db.open) return;
+    if (this.config.execution) return this.store.withTaskLock('host-workspace:dispatch', () => this.drainGroupRequest(taskId));
+    return this.drainGroupRequest(taskId);
+  }
+
+  private async drainGroupRequest(taskId: string): Promise<void> {
     await this.store.withTaskLock(taskId, async () => {
+      if (this.config.execution && this.store.listTasks().some(task => task.runtimeMode === 'host-workspace' && task.activeTurnId)) return;
       const task = this.store.getTask(taskId);
       if (!task || task.activeTurnId || task.pendingProjectBind || task.projectBindContinuation) return;
       const request = task.pendingGroupRequests?.find(candidate => !candidate.failure);

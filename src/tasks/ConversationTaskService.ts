@@ -30,7 +30,7 @@ export class ConversationTaskService {
     runtimeMode?: TaskRuntimeMode; sandboxWorkspaceLayout?: 'project';
   }): Promise<ConversationTaskResult> {
     const mode = input.mode ?? 'project';
-    if (mode === 'chat' && (input.projectId !== undefined || input.runtimeMode !== 'user-sandbox')) {
+    if (mode === 'chat' && (input.projectId !== undefined || !['user-sandbox','host-workspace'].includes(input.runtimeMode ?? ''))) {
       throw new Error('Chat task requires a project-free user sandbox.');
     }
     if (mode === 'project' && !input.projectId) throw new Error('Project task requires projectId.');
@@ -138,7 +138,7 @@ export class ConversationTaskService {
 
   private assertTaskMode(task: TaskRecord): void {
     if (this.personalAgent && (task.identityMode !== 'personal-agent' || task.agentOwnerUserId !== this.personalAgent.ownerUserId
-      || task.ownerUserId !== this.personalAgent.ownerUserId || task.runtimeMode !== 'user-sandbox')) {
+      || task.ownerUserId !== this.personalAgent.ownerUserId || !['user-sandbox','host-workspace'].includes(task.runtimeMode ?? ''))) {
       throw new Error('Personal-agent task identity mismatch.');
     }
     if (!this.personalAgent && task.identityMode === 'personal-agent') throw new Error('Personal-agent task requires personal-agent service.');

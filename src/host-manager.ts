@@ -26,7 +26,7 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
   const config = await loadConfig(projectRoot);
   if (!config.hostControl?.enabled) throw new Error('hostControl.enabled must be true.');
   const project = config.projects.find((candidate) => candidate.id === config.hostControl!.projectId);
-  if (!project) throw new Error(`Host control project not found: ${config.hostControl.projectId}`);
+  if (!project && !config.execution) throw new Error(`Host control project not found: ${config.hostControl.projectId}`);
   const stateDir = resolve(projectRoot, '.link-bot/host-control-state');
   const threadsPath = resolve(stateDir, 'threads.json');
   const restartRequestPath = resolve(projectRoot, '.link-bot/host-manager-restart-request.json');
@@ -44,6 +44,7 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
   const codexHome = await initializeProjectCodexHome({ projectRoot });
   installHostCodexCommandPolicy(codexHome.codexHome, realPm2);
   const backend = new AppServerCodexBackend({
+    fullAccess: Boolean(config.execution),
     command: config.codex.command,
     maxFrameBytes: config.runtime?.appServerMaxFrameBytes,
   });
@@ -78,16 +79,16 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
     );
   const turnExperience = config.liveCards.enabled ? cardRecovery : undefined;
   const session = new HostAppServerSession({
-    backend, cwd: project.path, codexHome: codexHome.codexHome,
-    args: [...config.codex.defaultArgs, ...project.codexArgs],
-    projectId: project.id,
+    backend, cwd: config.execution?.workspaceRoot ?? project!.path, codexHome: codexHome.codexHome,
+    args: config.execution ? ['--sandbox','danger-full-access','--ask-for-approval','never'] : [...config.codex.defaultArgs, ...project!.codexArgs],
+    projectId: config.execution ? undefined : project!.id,
     defaultExecutionProfile: config.codex.executionProfiles.host,
     ...(turnExperience ? { turnExperience } : {}),
     ...(turnDetails ? { turnDetails: turnDetails.sink } : {}),
     prepareFinalText: async (message, text) => deliverMarkdownAttachments(await sensitiveReplies.prepare({
       requesterUserId: message.userId ?? '', ownerUserId: message.userId ?? '',
       chatId: message.chatId, sourceMessageId: message.messageId,
-    }, text), project.path, { chatId: message.chatId, replyToMessageId: message.messageId }, notifier),
+    }, text), config.execution?.workspaceRoot ?? project!.path, { chatId: message.chatId, replyToMessageId: message.messageId }, notifier),
     loadThreads: async () => JSON.parse(await readFile(threadsPath, 'utf8').catch(() => '{}')) as Record<string, string>,
     saveThreads: async (threads) => {
       const temporary = `${threadsPath}.${process.pid}.tmp`;

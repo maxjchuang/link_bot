@@ -375,7 +375,7 @@ export class SqliteStateStore {
   saveTask(task: TaskRecord): void {
     // Keep the identity check and upsert atomic across gateway/host-manager connections.
     this.db.transaction(() => {
-    if (task.mode === 'chat' && (task.projectId !== undefined || task.runtimeMode !== 'user-sandbox')) {
+    if (task.mode === 'chat' && (task.projectId !== undefined || !['user-sandbox','host-workspace'].includes(task.runtimeMode ?? ''))) {
       throw new Error('Chat task must be an unbound user-sandbox task.');
     }
     if (task.mode !== 'chat' && !task.projectId) throw new Error('Project task requires projectId.');

@@ -40,6 +40,55 @@ import {createHash} from 'node:crypto';
 import {resolveAgentExecutionIdentity} from '../../src/security/AgentExecutionIdentity.js';
 
 describe('TaskPlatformService', () => {
+  it.each([false, true])('recovers host execution without replaying an uncertain or running turn (remote=%s)', async remoteRunning => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root}; h.config.projects = [];
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', userId: 'ou_member_a', groupServiceVersion: 1};
+      await h.service.send({...actor, text: 'do not repeat external writes', messageId: 'host-recovery'});
+      taskId = h.store.listTasks()[0].id;
+      const original = h.store.listTurnsByTask(taskId)[0];
+      h.store.updateTurn(original.id, turn => ({...turn, state: 'running'}));
+      h.backend.threadTurns = remoteRunning ? [{id: original.codexTurnId, status: 'inProgress'}] : [];
+      await h.backend.stopTask(taskId); await h.service.waitForEvents(taskId);
+      await h.service.recoverStartup();
+      expect(h.backend.startedTurns).toHaveLength(1);
+      expect(h.store.getTask(taskId)?.activeTurnId).toBe(original.id);
+      expect(h.store.getTurn(original.id)?.submissionPhase).toBe(remoteRunning ? 'accepted' : 'unknown');
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
+  it('runs project-free host tasks and serializes work across different groups', async () => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    const ids: string[] = [];
+    try {
+      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root};
+      h.config.projects = [];
+      const agentId = `agent_${createHash('sha256').update(h.config.feishu.appId).digest('hex').slice(0,24)}`;
+      h.store.applyGroupServiceTransition({agentId, chatId: 'oc_second', ownerUserId: 'ou_owner', status: 'enabled', eventId: 'second',
+        source: 'owner', expectedVersion: 0, occurredAt: 1000, updatedAt: 'now'});
+      const a = {chatType: 'group' as const, chatId: 'oc_agent_test', userId: 'ou_member_a', groupServiceVersion: 1};
+      const b = {...a, chatId: 'oc_second', userId: 'ou_member_b'};
+      await h.service.send({...a, text: 'inspect any local repository', messageId: 'host-a'});
+      ids.push(h.store.listTasks()[0].id);
+      expect(h.store.getTask(ids[0])).toMatchObject({runtimeMode: 'host-workspace', mode: 'chat', ownerUserId: 'ou_owner'});
+      expect(h.store.getTask(ids[0])?.projectId).toBeUndefined();
+      expect(h.backend.startedTurns[0].prompt).toContain('manager_host_workspace');
+      expect(h.backend.startedTurns[0].prompt).not.toContain('manager_chat_mode');
+      const reply = await h.service.send({...b, text: 'another repository', messageId: 'host-b'});
+      ids.push(h.store.listTasks().find(task => task.id !== ids[0])!.id);
+      expect(reply?.text).toContain('已排队');
+      expect(h.backend.startedTurns).toHaveLength(1);
+      const turn = h.store.listTurnsByTask(ids[0])[0];
+      h.backend.emit(ids[0], {type: 'turn.completed', taskId: ids[0], threadId: 'thread_1', turnId: turn.codexTurnId!, status: 'completed', turn: {items: []}});
+      await waitFor(() => h.backend.startedTurns.length === 2);
+      expect(h.backend.startedTurns[1].taskId).toBe(ids[1]);
+      expect(h.backend.steeredTurns).toHaveLength(0);
+    } finally {
+      for (const id of ids) {await h.backend.stopTask(id); await h.service.waitForEvents(id);}
+      h.approvals.dispose(); h.store.close();
+    }
+  });
   it('queues independent group requests durably and fixes every turn delivery to its own source', async () => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     let taskId: string | undefined;

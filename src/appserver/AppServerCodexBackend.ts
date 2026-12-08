@@ -34,6 +34,7 @@ export type AppServerRuntimeFactory = (
 ) => Promise<AppServerRuntime>;
 
 export interface AppServerCodexBackendOptions {
+  fullAccess?: boolean;
   command: string;
   clientVersion?: string;
   maxFrameBytes?: number;
@@ -334,6 +335,7 @@ export class AppServerCodexBackend implements CodexBackend {
     const runtime = await this.runtimeFactory(input, generation);
     try {
       await runtime.connection.initialize(this.options.clientVersion ?? '0.1.0', { experimentalApi: true });
+      if (this.options.fullAccess) params = {...params, sandbox: 'danger-full-access', approvalPolicy: 'never'};
       const response = requireRecord(await runtime.connection.request(method, params), `${method} response`);
       const thread = requireRecord(response.thread, `${method} thread`);
       const threadId = requireString(thread.id, `${method} thread id`);
@@ -702,15 +704,16 @@ function deltaChannel(method: string): Extract<CodexBackendEvent, { type: 'item.
   return undefined;
 }
 
-async function createStdioRuntime(
+export async function createStdioRuntime(
   command: string,
   input: StartTaskInput,
   generation: number,
   maxFrameBytes?: number,
+  environment?: NodeJS.ProcessEnv,
 ): Promise<AppServerRuntime> {
   const child = spawn(command, ['app-server', '--stdio'], {
     cwd: input.cwd,
-    env: input.codexHome ? { ...process.env, CODEX_HOME: input.codexHome } : process.env,
+    env: input.codexHome ? { ...(environment ?? process.env), CODEX_HOME: input.codexHome } : environment ?? process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let spawnError: Error | undefined;

@@ -10,7 +10,10 @@ import {PersonalAgentAdmission} from '../security/PersonalAgentAdmission.js';
 import {assertPersonalAgentWorkCurrent} from '../security/PersonalAgentWorkFence.js';
 import type {GroupLifecycleEvent} from '../security/GroupServiceTypes.js';
 import type { AppServerRuntimeFactory } from '../appserver/AppServerCodexBackend.js';
-import { AppServerCodexBackend } from '../appserver/AppServerCodexBackend.js';
+import { AppServerCodexBackend, createStdioRuntime } from '../appserver/AppServerCodexBackend.js';
+import {HostWorkspaceTaskProvisioner} from '../runtime/HostWorkspaceTaskProvisioner.js';
+import {HostSourceReferenceInspector} from '../runtime/HostSourceReferenceInspector.js';
+import {hostToolEnvironment} from '../runtime/HostToolEnvironment.js';
 import { dockerAttachRuntimeFactory } from '../appserver/AppServerDockerRuntime.js';
 import { userSandboxAppServerRuntimeFactory } from '../appserver/UserSandboxAppServerRuntime.js';
 import { AuthBroker } from '../auth/AuthBroker.js';
@@ -145,6 +148,8 @@ export async function ensureReviewTaskReady(
 }
 
 export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatformApplication {
+  const host = input.config.execution?.mode === 'host-workspace';
+  let hostEnvironment: Promise<NodeJS.ProcessEnv> | undefined;
   const runtimeConfig = input.config.runtime ?? { backend: 'app-server' as const };
   const mediaConfig = input.config.media ?? {
     enabled: false,
@@ -157,7 +162,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     pendingGroupAttachmentTtlMs: 300_000,
     retentionHours: 24,
   };
-  if (input.config.taskPlatformRollout.multiUserEnabled
+  if (!host && input.config.taskPlatformRollout.multiUserEnabled
     && (!runtimeConfig.isolationVerified || !runtimeConfig.sharedAuthRiskAccepted)) {
     throw new Error('Multi-user task platform requires verified Docker isolation and explicit shared-auth risk acceptance.');
   }
@@ -168,7 +173,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   const projectAccess = new ProjectAccessPolicy(input.config);
   const statePath = runtimeConfig.statePath ?? join(input.projectRoot, '.link-bot/task-platform.sqlite');
   const store = new SqliteStateStore(statePath, clock);
-  migrateWorkerExecutionDefaults(store, input.config, clock);
+  if (!host) migrateWorkerExecutionDefaults(store, input.config, clock);
   const appServerCardStore = new SqliteAppServerTurnCardStore(statePath, clock);
   // The flag controls presentation only; rollback must not restore raw persistence or stop retention.
   const turnDetails = createTurnDetailRuntime(statePath, clock);
@@ -234,7 +239,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     },
   }, dockerRunner, input.dependencies?.waitForSocket);
   const userSandboxManager = new UserSandboxManager(store, userSandboxDocker, { clock });
-  const provisioner = modeAwareTaskProvisioner(
+  const provisioner = host ? new HostWorkspaceTaskProvisioner(input.config.execution!.workspaceRoot, input.codexHomes.project) : modeAwareTaskProvisioner(
     store, legacyProvisioner, new UserSandboxTaskProvisioner(store, userSandboxManager, input.config),
     userSandboxConfig.legacyFallbackEnabled,
   );
@@ -271,10 +276,12 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   });
   let legacyProcessGeneration = 0;
   const backend = new AppServerCodexBackend({
+    fullAccess: host,
     command: input.config.codex.command,
     maxFrameBytes: runtimeConfig.appServerMaxFrameBytes,
     protocolWarning: (warning) => diagnostics.audit('app_server.notification_ignored', { ...warning }),
-    threadDefaults: (start) => store.getTask(start.taskId)?.runtimeMode === 'user-sandbox'
+    threadDefaults: (start) => host ? {sandbox: 'danger-full-access', approvalPolicy: 'never', dynamicTools: mediaConfig.enabled ? mediaDynamicTools(true) : []}
+      : store.getTask(start.taskId)?.runtimeMode === 'user-sandbox'
       ? { dynamicTools: [
         ...(input.config.taskPlatformRollout.projectSwitchingEnabled ? projectSwitchDynamicTools() : []),
         ...(store.getTask(start.taskId)?.mode === 'chat'
@@ -295,11 +302,22 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
         ...(input.config.conversationContext.enabled ? conversationDynamicTools() : []),
         ...(mediaConfig.enabled ? mediaDynamicTools() : []),
       ] },
-    runtimeFactory: (start, generation) => store.getTask(start.taskId)?.runtimeMode === 'user-sandbox'
+    runtimeFactory: (start, generation) => host
+      ? input.dependencies?.runtimeFactory?.(start, generation) ?? (async () => {
+        const env = await (hostEnvironment ??= hostToolEnvironment(input.projectRoot, {appId: input.config.feishu.appId, ownerUserId: input.config.personalAgent!.ownerUserId!}));
+        return createStdioRuntime(input.config.codex.command, start, generation, runtimeConfig.appServerMaxFrameBytes, env);
+      })()
+      : store.getTask(start.taskId)?.runtimeMode === 'user-sandbox'
       ? sandboxRuntimeFactory(start, generation)
       : legacyRuntimeFactory(start, generation),
     generationAllocator: async (start) => {
       const task = store.getTask(start.taskId);
+      if (task?.runtimeMode === 'host-workspace') return store.db.transaction(() => {
+        const current = store.getTask(task.id)!;
+        const next = (current.appServerProcessGeneration ?? current.connectionGeneration ?? 0) + 1;
+        store.updateTask(task.id, value => ({...value, appServerProcessGeneration: next}));
+        return next;
+      }).immediate();
       if (task?.runtimeMode !== 'user-sandbox') return ++legacyProcessGeneration;
       const ensured = await userSandboxManager.ensure(resolveTaskExecutionOwner(input.config, task));
       const allocated = store.allocateUserSandboxTaskProcessGeneration({
@@ -310,7 +328,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     },
   });
   const media = new MediaService(mediaConfig, store, input.gateway, provisioner, clock);
-  const sourceReferences = new SourceReferenceService(new DockerSourceReferenceInspector(dockerRunner, (taskId) => {
+  const sourceReferences = new SourceReferenceService(host ? new HostSourceReferenceInspector(input.config.execution!.workspaceRoot) : new DockerSourceReferenceInspector(dockerRunner, (taskId) => {
     const task = store.getTask(taskId);
     if (!task) return undefined;
     if (task.runtimeMode === 'user-sandbox') {
@@ -322,7 +340,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
         : undefined;
     }
     return { containerName: docker.describe(task.runtimeId ?? task.id).containerName, workspaceRoot: sourceWorkspaceRoot(task)! };
-  }));
+  }), host);
   const resolveSourceReferences = (taskId: string, markdown: string) => sourceReferences.resolveMarkdown(taskId, markdown);
   const authorizeDetailIdentity = async (identity: import('../details/TurnDetailTypes.js').DetailTurnIdentity, userId: string) => {
     const task = identity.ownerKind === 'task_platform' ? store.getTask(identity.taskId) : undefined;
@@ -401,7 +419,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   });
   const resources = new ResourceController(
     store,
-    input.dependencies?.hostSampler ?? (process.platform === 'darwin'
+    input.dependencies?.hostSampler ?? (!host && process.platform === 'darwin'
       ? new DockerDaemonResourceSampler(dockerRunner) : new SystemHostResourceSampler()),
     {
       gracefulStop: async (task) => {
@@ -524,15 +542,15 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     },
     clock,
   );
-  const service = new TaskPlatformService(input.config, store, backend, provisioner, approvals, outbox, publisher, resources, clock, diagnostics, contexts, repositories, memory, memoryProjections, botMemoryApprovals, turnExperience, projectKnowledge, conversationContext, chatInfo, media, turnDetails?.sink, (context, text) => sensitiveReplies.prepare(context, text)
+  const service = new TaskPlatformService(input.config, store, backend, provisioner, approvals, outbox, host ? undefined : publisher, host ? undefined : resources, clock, diagnostics, contexts, host ? undefined : repositories, memory, host ? undefined : memoryProjections, botMemoryApprovals, turnExperience, projectKnowledge, conversationContext, chatInfo, media, turnDetails?.sink, (context, text) => sensitiveReplies.prepare(context, text)
   );
   const dynamicCatalog = new DynamicProjectCatalog(store, input.config);
   service.setHandoffInputAuthorizer(continuationInputAuthorizer(input.gateway));
-  service.setSandboxRuntimeControl({
+  if (!host) service.setSandboxRuntimeControl({
     status: (ownerId) => userSandboxManager.runtimeStatus(ownerId),
     upgrade: (ownerId) => userSandboxManager.upgradeRuntime(ownerId),
   });
-  service.setDynamicProjectCatalog(dynamicCatalog);
+  if (!host) service.setDynamicProjectCatalog(dynamicCatalog);
   service.setPersonalMemberVerifier(async (chatId, userId) => await input.gateway.isDetailReaderMember?.(chatId, userId) === true);
   service.setPersistedTaskStopper(async task => {
     if (task.runtimeMode !== 'user-sandbox') {await provisioner.stop(task); return;}
@@ -576,7 +594,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     bind: (actor, projectId, onCheckoutReady) => service.bindExistingProject(actor, projectId, onCheckoutReady),
     isProjectIdTaken: (id) => input.config.projects.some((project) => project.id === id),
   });
-  service.setProjectCreationService(creation);
+  if (!host) service.setProjectCreationService(creation);
   const userSandboxReclaimer = new UserSandboxReclaimer(store, {
     stopTaskProcess: async (task) => {
       await backend.stopTask(task.id);
@@ -662,6 +680,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   }, 5_000);
   submittedTurnTimer.unref();
   const sampleIdleMemory = async () => {
+    if (host) return;
     for (const task of store.listTasks().filter((candidate) =>
       (candidate.runtimeMode ?? 'legacy-task-container') === 'legacy-task-container'
       && candidate.runtimeState === 'hot'
@@ -680,6 +699,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   memoryTimer.unref();
   let activeUserSandboxReclaim: Promise<void> | undefined;
   const scheduleUserSandboxReclaim = (): Promise<void> => {
+    if (host) return Promise.resolve();
     if (!userSandboxConfig.enabled) return Promise.resolve();
     if (activeUserSandboxReclaim) return activeUserSandboxReclaim;
     activeUserSandboxReclaim = userSandboxReclaimer.run().then((result) => {
@@ -696,6 +716,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   const userSandboxReclaimTimer = setInterval(() => { void scheduleUserSandboxReclaim(); }, 60_000);
   userSandboxReclaimTimer.unref();
   const runDreamTick = async (startup = false) => {
+    if (host) return;
     if (!input.config.taskPlatformRollout.nightlyDream || !dreamConfig.enabled) return;
     try {
       if (startup) dreamScheduler.reconcileStartup(); else dreamScheduler.reconcile();
@@ -716,6 +737,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   let activeDiskMaintenance: Promise<void> | undefined;
   let activeDiskMaintenanceAbort: AbortController | undefined;
   const scheduleDiskMaintenance = (mode: 'inventory' | 'routine' | 'pressure'): Promise<void> => {
+    if (host) return Promise.resolve();
     if (!input.config.diskPolicy.enabled) return Promise.resolve();
     if (activeDiskMaintenance) return activeDiskMaintenance;
     const abort = new AbortController();
@@ -748,6 +770,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     return activeDiskMaintenance;
   };
   const scheduleDiskSampleTick = (triggerDetailed = true): Promise<DiskUsageSample | undefined> => {
+    if (host) return Promise.resolve(undefined);
     if (!input.config.diskPolicy.enabled) return Promise.resolve(undefined);
     if (activeDiskSampleTick) return activeDiskSampleTick;
     activeDiskSampleTick = diskLifecycle.sample()
@@ -860,6 +883,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
               target: { chatId: request.actor.userId, receiveIdType: 'open_id' }, eventType: 'media_send',
               payload: { kind: 'turn_detail_artifact', request } });
           } } : undefined, turnDetails.telemetry, turnDetails.audit, authorizeDetailIdentity) : undefined,
+      host,
     ),
     store,
     diskMaintenance: taskDiskCleanup,
@@ -875,6 +899,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     },
     allowsAmbientMessage: (message) => ambientTopicAuthorizer.allows(message),
     shouldHandleMessage: (message) => {
+      if (host) return true;
       if (input.config.personalAgent?.enabled && message.groupServiceVersion !== undefined)
         return taskPlatformEnabledFor(input.config, input.config.personalAgent.ownerUserId);
       const text = message.text.replace(/^(?:@\S+(?:\s+|$))*/, '').trim();
@@ -939,8 +964,8 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
       return taskPlatformEnabledFor(input.config, message.userId, project);
     },
     healthCheck: async () => {
-      const dockerHealth = await docker.healthCheck();
-      if (!dockerHealth.ok) return dockerHealth;
+      if (!host) {const dockerHealth = await docker.healthCheck(); if (!dockerHealth.ok) return dockerHealth;}
+      else {const codexHealth = await backend.healthCheck(); if (!codexHealth.ok) return codexHealth;}
       const health = diagnostics.health(Boolean(input.config.taskPlatformRollout.managedMemory));
       return health.ok ? { ok: true } : { ok: false, reason: 'Task-platform SQLite or managed-memory integrity check failed.' };
     },
@@ -948,7 +973,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
       if (!input.config.liveCards.enabled) await cardRecovery.recoverFinalizations();
       console.info('startup.task_recovery.phase=tasks');
       await service.recoverStartup();
-      await service.recoverProjectCreations();
+      if (!host) await service.recoverProjectCreations();
       console.info('startup.task_recovery.phase=auth');
       if (!input.config.personalAgent?.ownerUserId) await authBroker.recoverPendingResumes();
       console.info('startup.task_recovery.phase=cards');
@@ -962,7 +987,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
         if (turn.state === 'failed') return { status: 'failed', answer: turn.failure };
         return { status: 'interrupted' };
       });
-      if (input.config.readyPool.enabled) {
+      if (!host && input.config.readyPool.enabled) {
         console.info('startup.task_recovery.phase=ready_pool');
         await Promise.all(input.config.projects
           .filter((project) => taskPlatformEnabledFor(input.config, input.config.taskPlatformRollout.enabledOwners[0] ?? '', project))
@@ -989,6 +1014,11 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
       await scheduleUserSandboxReclaim();
     },
     close: async () => {
+      service.suspendDispatch();
+      if (host) for (const task of store.listTasks().filter(task => task.runtimeMode === 'host-workspace')) {
+        await backend.stopTask(task.id).catch(() => undefined);
+        await service.waitForEvents(task.id);
+      }
       await service.waitForProjectCreations();
       clearInterval(timer);
       clearInterval(mediaCleanupTimer);

@@ -3,8 +3,8 @@ import {existsSync, readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 
-const policyPath = '/run/link-bot/secrets/agent-identity.json';
-const realCli = '/usr/local/libexec/lark-cli';
+const policyPath = process.env.LINK_BOT_AGENT_IDENTITY_FILE ?? '/run/link-bot/secrets/agent-identity.json';
+const realCli = process.env.LINK_BOT_REAL_LARK_CLI ?? '/usr/local/libexec/lark-cli';
 export function explicitIdentity(args) {
   const choices = [];
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
