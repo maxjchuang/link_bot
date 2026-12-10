@@ -178,6 +178,31 @@ describe('TaskPlatformService', () => {
       expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(2);
     } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
   });
+  it.each([undefined, 'topic-root'])('steers native session follow-ups without matching the active message root (%s)', async rootId => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root, scheduling: 'adaptive'};
+      h.config.projects = [];
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1, userId: 'ou_member_a',
+        ...(rootId ? {topicId: 'omt_review', rootId} : {})};
+      await h.service.send({...actor, text: 'Check if the review was updated', messageId: 'original-request'});
+      taskId = h.store.listTasks()[0].id;
+      const original = h.store.listTurnsByTask(taskId)[0];
+      const followup = {...actor, text: 'Only check, do not make changes', messageId: 'correction'};
+      expect(await h.service.send(followup)).toBeUndefined();
+      expect(await h.service.send(followup)).toBeUndefined();
+      expect(h.backend.startedTurns).toHaveLength(1);
+      expect(h.backend.steeredTurns).toHaveLength(1);
+      expect(h.backend.steeredTurns[0].prompt).toContain(followup.text);
+      expect(h.backend.steeredTurns[0].prompt).toContain('manager_host_followup');
+      expect(h.store.getTurn(original.id)?.replyTarget?.replyToMessageId).toBe('original-request');
+      expect(h.store.getTask(taskId)?.pendingGroupRequests ?? []).toEqual([]);
+      expect((await h.service.send({...actor, userId: 'ou_member_b', text: 'Separate request', messageId: 'other'}))?.text)
+        .toContain('已排队');
+      expect(h.backend.steeredTurns).toHaveLength(1);
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
   it('recovers an idle persisted group queue once and rechecks member admission', async () => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     let taskId: string | undefined;

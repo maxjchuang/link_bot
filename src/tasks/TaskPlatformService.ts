@@ -2014,8 +2014,10 @@ Retry the original business operation directly. Do not start another authorizati
         ? this.store.listTasks().find(candidate => candidate.runtimeMode === 'host-workspace' && candidate.activeTurnId)
         : task;
       const active = activeTask?.activeTurnId ? this.store.getTurn(activeTask.activeTurnId) : undefined;
+      // A native session already identifies the conversation. In a Feishu
+      // topic, rootId identifies the topic root, not the active request.
       const supplementsActive = active && active.taskId === task.id && !isTerminal(active) && active.createdBy === input.userId
-        && Boolean(input.rootId && input.rootId === active.sourceMessageId);
+        && (task.runtimeMode === 'host-workspace' || Boolean(input.rootId && input.rootId === active.sourceMessageId));
       if (!input.queuedGroupRequestId && !supplementsActive && (active && !isTerminal(active)
         || (this.config.execution && this.config.execution.scheduling !== 'adaptive' ? this.store.listTasks().some(candidate => candidate.runtimeMode === 'host-workspace' && candidate.pendingGroupRequests?.some(request => !request.failure))
           : task.pendingGroupRequests?.some(request => !request.failure)))) {
@@ -2087,6 +2089,9 @@ Retry the original business operation directly. Do not start another authorizati
       const inboundMedia = await this.prepareInboundMedia(task, activeTurn.id, input);
       const followupPrompt = [
         this.personalAgentPrompt(task, input),
+        task.runtimeMode === 'host-workspace' && this.config.execution?.scheduling === 'adaptive'
+          ? '<manager_host_followup>这是当前请求者对本轮的追加指令，请立即按最新要求调整。继续遵循本轮的资源登记。若新要求超出已授权资源范围，先停止后续操作，说明需要在下一轮重新登记。</manager_host_followup>'
+          : undefined,
         recovery ? withConversationContext(input.text, input, recovery, task.identityMode === 'personal-agent' ? task.agentOwnerUserId : undefined) : input.text,
         inboundMedia.promptContext,
         this.media?.enabled() ? mediaDeliveryGuidance(task.id, task.runtimeMode, task.sandboxWorkspaceLayout) : undefined,

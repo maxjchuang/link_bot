@@ -42,8 +42,9 @@ Codex home. No credential file is copied over the host account's login state.
 
 - Each conversation retains its task identity, history and independent context.
 - By default ordinary group work shares a durable FIFO queue across host tasks.
-  Optional resource-aware concurrency is described below. Clear supplements
-  from the current requester can still steer their active task.
+  Optional resource-aware concurrency is described below. Messages from the
+  active requester in the same native session steer the running turn. In a
+  shared group or topic, other requesters still get their own queued turns.
 - Admin maintenance remains in the existing private Host Manager console with
   its deferred self-restart lifecycle; it is not a second tenant sandbox.
 - Task creation, resume, stop and deletion never clone, reset, stash, or delete a
