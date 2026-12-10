@@ -132,6 +132,7 @@ export interface TaskMembershipRecord {
 }
 
 export interface TaskContextRecord {
+  hostSchedulingToolRevision?: number;
   id: string;
   taskId: string;
   codexThreadId: string;
@@ -222,6 +223,8 @@ export interface RepositoryMigrationRecord {
 }
 
 export interface TurnRecord {
+  /** Native cooperative resource lease; uncertain turns retain their claims until reconciliation. */
+  hostAccess?: import('../runtime/HostWorkspaceScheduling.js').HostAccessLease;
   /** Captured once; later messages must never retarget this turn's delivery. */
   replyTarget?: FeishuReplyTarget & {chatType: ChatType; topicId?: string};
   /** Original admission epoch; recovery must not substitute a newer grant. */

@@ -188,6 +188,8 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
   const execution = optionalRecord(record.execution, 'execution');
   const hostWorkspace = execution.mode === 'host-workspace';
   if (execution.mode !== undefined && !hostWorkspace) throw new Error('Invalid config field: execution.mode');
+  if (execution.scheduling !== undefined && !['serial', 'adaptive'].includes(String(execution.scheduling)))
+    throw new Error('Invalid config field: execution.scheduling');
   if (record.projects !== undefined && !Array.isArray(record.projects)) throw Error('Invalid config field: projects');
   if (!feishu || !output || !codex || (!hostWorkspace && !Array.isArray(record.projects))) {
     throw new Error('Invalid config structure');
@@ -236,7 +238,8 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
   }
   const config: BotConfig = {
     ...(hostWorkspace ? {execution: {mode: 'host-workspace' as const,
-      workspaceRoot: resolve(projectRoot, requireString(execution.workspaceRoot, 'execution.workspaceRoot'))}} : {}),
+      workspaceRoot: resolve(projectRoot, requireString(execution.workspaceRoot, 'execution.workspaceRoot')),
+      ...(execution.scheduling ? {scheduling: execution.scheduling as 'serial' | 'adaptive'} : {})}} : {}),
     personalAgent: normalizePersonalAgent(optionalRecord(record.personalAgent, 'personalAgent')),
     feishu: {
       appId: requireString(feishu.appId, 'feishu.appId'),

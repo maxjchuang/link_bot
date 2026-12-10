@@ -41,13 +41,15 @@ Codex home. No credential file is copied over the host account's login state.
 ## Runtime behavior
 
 - Each conversation retains its task identity, history and independent context.
-- All ordinary group work shares a durable FIFO queue across host tasks. Clear
-  supplements from the current requester can still steer their active task.
+- By default ordinary group work shares a durable FIFO queue across host tasks.
+  Optional resource-aware concurrency is described below. Clear supplements
+  from the current requester can still steer their active task.
 - Admin maintenance remains in the existing private Host Manager console with
   its deferred self-restart lifecycle; it is not a second tenant sandbox.
 - Task creation, resume, stop and deletion never clone, reset, stash, or delete a
   repository. Deleting a task does not delete the workspace.
-- The only injected host dynamic tool is artifact delivery when enabled.
+- Host tools provide artifact delivery when enabled, plus resource claims in
+  adaptive scheduling mode.
   Retired project commands and callbacks return an explanatory response. Ordinary
   natural-language repository requests go directly to the agent.
 - Artifacts are explicitly selected files, never an automatic workspace upload.
@@ -56,6 +58,67 @@ Codex home. No credential file is copied over the host account's login state.
   automatic cleanup settings are not changed by migration.
 - Process generations are allocated durably. Unknown execution outcomes remain
   fenced rather than being replayed as new requests.
+
+## Optional resource-aware scheduling
+
+Set `execution.scheduling` to `"adaptive"` in **local configuration** to allow
+different native conversation tasks to run concurrently. Omit it or use
+`"serial"` for the original global queue. This does not introduce projects,
+tenants, containers or a new permission boundary. The default is unchanged.
+
+Each turn starts in read-only target discovery. Before business operations the
+agent calls `host_execution_acquire` with existing absolute paths, read/write
+intent, shared resource names and an optional independent execution strategy.
+New files/directories claim their existing parent. Remote-only writes declare
+their shared resource, even when no local path is needed. Use the same stable
+name for the same database, deployment target, port or remote Git ref; declare
+`global` if the effects cannot be located reliably.
+
+- Independent paths can run in place. Overlapping read-only claims can coexist.
+- Real paths and Git common directories detect aliases, directory ancestors,
+  nested paths and separate existing worktrees of one repository.
+- A conflict may use a new branch and worktree if committed HEAD is sufficient.
+  The exact starting commit is pinned. Dirty source files are neither changed
+  nor copied; the response explicitly reports that limitation.
+- For a non-Git directory a task may copy explicitly selected necessary regular
+  files (at most 256 files / 64 MiB). A source currently claimed for writing is
+  not copied. Dependencies, credentials and live databases must not be selected
+  as copy inputs. Copies do not automatically write results back.
+- Shared resource conflicts cannot be solved by worktrees or copies. Unsafe or
+  failed preparation waits instead. Only conflicts produce a queue notice;
+  the pending tool call is resumed automatically when the resource is available,
+  without model polling. Earlier overlapping waiters take precedence; unrelated
+  tasks are not blocked by them.
+
+Leases and wait state are stored in turn payloads; no schema migration is
+required. Terminal turns release claims. Unknown submissions and historical
+active turns without declarations remain fenced until reconciled. Stopping a
+waiting turn cancels its wait. The event pump remains available while a tool
+waits. A resource declaration is immutable during its turn; finish that turn
+before expanding its operation scope.
+
+Existing threads get a fresh tool-capable context before their next idle turn;
+task identity and archived contexts remain intact. A single conversation thread
+still executes one independent turn at a time: this change removes **cross-task**
+global serialization, not the native thread's one-turn limitation. Host Manager
+maintenance remains separate; coordinate it explicitly with business operations.
+
+New worktrees/copies live under `.linkbot/parallel/`. Checkouts estimate tracked
+file sizes and require an additional 2 GiB free reserve. Failed or completed preparations are retained; there is
+no automatic cleanup, merge, stash, reset, source overwrite or volume deletion.
+Apply existing publication guards in the actual result worktree before any
+requested publish. A worktree shares repository configuration, refs and remotes;
+those effects need shared resource declarations as well.
+
+These are **cooperative** claims, not kernel-enforced locks. The agent retains
+full host permissions and must obey the manager/tool contract; external programs
+or a task that bypasses declarations are not isolated. Read-only discovery is
+allowed concurrently, but business reads/writes must first claim their targets.
+
+Rollback changes only scheduling to `"serial"` and restarts the gateway after
+active work is stopped or finished. It must not terminate uncertain writes,
+delete worktrees or restore a whole database snapshot. Existing output and dirty
+files remain in their locations for explicit review/integration.
 
 ## Native tool entrypoints
 

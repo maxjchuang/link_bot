@@ -24,7 +24,7 @@ export class TaskContextService {
    * caller already holds the task lock. This keeps thread fallback and normal
    * context rotation on the same durable checkpoint/activation path.
    */
-  async adoptOpenedContext(input: { taskId: string; threadId: string; createdBy: string; mediaToolRevision?: number; projectBindingToolRevision?: number;
+  async adoptOpenedContext(input: { taskId: string; threadId: string; createdBy: string; mediaToolRevision?: number; projectBindingToolRevision?: number; hostSchedulingToolRevision?: number;
     commit?: (context: TaskContextRecord) => void }): Promise<TaskContextRecord> {
     const previous = this.store.getActiveTaskContext(input.taskId);
     const checkpoint = previous
@@ -39,6 +39,7 @@ export class TaskContextService {
       ...(checkpoint ? { checkpointMemoryId: checkpoint.memoryId } : {}),
       ...(input.mediaToolRevision ? { mediaToolRevision: input.mediaToolRevision } : {}),
       ...(input.projectBindingToolRevision ? { projectBindingToolRevision: input.projectBindingToolRevision } : {}),
+      ...(input.hostSchedulingToolRevision ? {hostSchedulingToolRevision: input.hostSchedulingToolRevision} : {}),
       createdBy: input.createdBy,
       createdAt: now,
       updatedAt: now,

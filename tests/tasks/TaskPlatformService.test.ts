@@ -40,6 +40,27 @@ import {createHash} from 'node:crypto';
 import {resolveAgentExecutionIdentity} from '../../src/security/AgentExecutionIdentity.js';
 
 describe('TaskPlatformService', () => {
+  it('upgrades an existing idle native thread once before adaptive scheduling without replaying history', async () => {
+    const h = await createHarness(undefined,true,true,false,undefined,undefined,undefined,false,undefined,undefined,true);
+    let taskId: string | undefined;
+    try {
+      h.config.execution = {mode:'host-workspace',workspaceRoot:h.root}; h.config.projects = [];
+      const actor = {chatType:'group' as const,chatId:'oc_agent_test',userId:'ou_member_a',groupServiceVersion:1};
+      await h.service.send({...actor,text:'original independent work',messageId:'original-host-request'});
+      taskId = h.store.listTasks()[0].id;
+      const old = h.store.getTask(taskId)!, turn = h.store.getTurn(old.activeTurnId!)!;
+      h.backend.emit(taskId,{type:'turn.completed',taskId,threadId:old.codexThreadId!,turnId:turn.codexTurnId!,status:'completed',turn:{items:[]}});
+      await waitFor(() => !h.store.getTask(taskId!)!.activeTurnId);
+      h.config.execution.scheduling = 'adaptive';
+      await h.service.send({...actor,text:'new adaptive request',messageId:'new-host-request'});
+      expect(h.store.getTask(taskId)?.codexThreadId).not.toBe(old.codexThreadId);
+      expect(h.store.getActiveTaskContext(taskId)?.hostSchedulingToolRevision).toBe(1);
+      expect(h.store.listTaskContexts(taskId).find(c => c.codexThreadId === old.codexThreadId)?.state).toBe('archived');
+      expect(h.backend.startedTurns).toHaveLength(2);
+      expect(h.backend.startedTurns[1].prompt).toContain('manager_context_handoff');
+      expect(h.store.listTurnsByTask(taskId)[0].id).toBe(turn.id);
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
   it.each([false, true])('recovers host execution without replaying an uncertain or running turn (remote=%s)', async remoteRunning => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     let taskId: string | undefined;
@@ -58,11 +79,11 @@ describe('TaskPlatformService', () => {
       expect(h.store.getTurn(original.id)?.submissionPhase).toBe(remoteRunning ? 'accepted' : 'unknown');
     } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
   });
-  it('runs project-free host tasks and serializes work across different groups', async () => {
+  it.each([false, true])('runs project-free host tasks with cross-group scheduling (adaptive=%s)', async adaptive => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     const ids: string[] = [];
     try {
-      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root};
+      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root, ...(adaptive ? {scheduling: 'adaptive' as const} : {})};
       h.config.projects = [];
       const agentId = `agent_${createHash('sha256').update(h.config.feishu.appId).digest('hex').slice(0,24)}`;
       h.store.applyGroupServiceTransition({agentId, chatId: 'oc_second', ownerUserId: 'ou_owner', status: 'enabled', eventId: 'second',
@@ -77,6 +98,31 @@ describe('TaskPlatformService', () => {
       expect(h.backend.startedTurns[0].prompt).not.toContain('manager_chat_mode');
       const reply = await h.service.send({...b, text: 'another repository', messageId: 'host-b'});
       ids.push(h.store.listTasks().find(task => task.id !== ids[0])!.id);
+      if (adaptive) {
+        expect(reply).toBeUndefined();
+        expect(h.backend.startedTurns).toHaveLength(2);
+        expect(h.backend.startedTurns[0].prompt).toContain('manager_host_scheduling');
+        const invoke = (taskId: string, requestId: string) => {
+          const task = h.store.getTask(taskId)!;
+          h.backend.emit(taskId, {type: 'backend.server_request', taskId, generation: task.connectionGeneration!,
+            requestId, method: 'item/tool/call', params: {tool: 'host_execution_acquire', threadId: task.codexThreadId,
+              arguments: {paths: [h.root], mode: 'write', sharedResources: [], isolation: 'none'}}});
+        };
+        invoke(ids[0], 'claim-a');
+        await waitFor(() => h.backend.responses.some(r => r.requestId === 'claim-a'));
+        expect(h.backend.responses.find(r => r.requestId === 'claim-a')?.result).toMatchObject({success: true});
+        invoke(ids[1], 'claim-b');
+        await waitFor(() => h.store.getTurn(h.store.getTask(ids[1])!.activeTurnId!)?.hostAccess?.state === 'waiting');
+        expect(h.backend.responses.some(r => r.requestId === 'claim-b')).toBe(false);
+        // Waiting for a resource must not block turn completion on the event pump.
+        const turn = h.store.listTurnsByTask(ids[0])[0];
+        h.backend.emit(ids[0], {type:'turn.completed',taskId:ids[0],threadId:h.store.getTask(ids[0])!.codexThreadId!,
+          turnId:turn.codexTurnId!,status:'completed',turn:{items:[]}});
+        await waitFor(() => h.backend.responses.some(r => r.requestId === 'claim-b'), 3000);
+        expect(h.backend.responses.find(r => r.requestId === 'claim-b')?.result).toMatchObject({success:true});
+        expect(h.backend.steeredTurns).toHaveLength(0);
+        return;
+      }
       expect(reply?.text).toContain('已排队');
       expect(h.backend.startedTurns).toHaveLength(1);
       const turn = h.store.listTurnsByTask(ids[0])[0];

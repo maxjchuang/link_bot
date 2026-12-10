@@ -24,6 +24,16 @@ function validConfig(overrides: Record<string, unknown> = {}): Record<string, un
 }
 
 describe('loadConfig', () => {
+  it('loads adaptive scheduling only by explicit configuration and rejects unknown modes', async () => {
+    const root = await createTmpDir();
+    const config = validConfig({execution: {mode:'host-workspace', workspaceRoot:'.', scheduling:'adaptive'},
+      personalAgent: {enabled:true, ownerUserId:'ou_1'}, upgrade:{adminUsers:['ou_1']},
+      runtime:{backend:'app-server'}, taskPlatformRollout:{conversationScopedTasks:true}});
+    await writeConfig(root, config);
+    expect((await loadConfig(root)).execution?.scheduling).toBe('adaptive');
+    await writeConfig(root, {...config, execution:{mode:'host-workspace',workspaceRoot:'.',scheduling:'parallel'}});
+    await expect(loadConfig(root)).rejects.toThrow('execution.scheduling');
+  });
   it('loads host workspace without projects, a user sandbox, or a host-control project', async () => {
     const root = await createTmpDir();
     await writeConfig(root, validConfig({execution: {mode: 'host-workspace', workspaceRoot: 'workspace'}, projects: undefined,

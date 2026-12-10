@@ -1,4 +1,5 @@
 import { DockerDaemonResourceSampler } from '../runtime/DockerDaemonResourceSampler.js';
+import {hostSchedulingTools} from '../runtime/HostWorkspaceScheduling.js';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -280,7 +281,10 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     command: input.config.codex.command,
     maxFrameBytes: runtimeConfig.appServerMaxFrameBytes,
     protocolWarning: (warning) => diagnostics.audit('app_server.notification_ignored', { ...warning }),
-    threadDefaults: (start) => host ? {sandbox: 'danger-full-access', approvalPolicy: 'never', dynamicTools: mediaConfig.enabled ? mediaDynamicTools(true) : []}
+    threadDefaults: (start) => host ? {sandbox: 'danger-full-access', approvalPolicy: 'never', dynamicTools: [
+      ...(input.config.execution?.scheduling === 'adaptive' ? hostSchedulingTools() : []),
+      ...(mediaConfig.enabled ? mediaDynamicTools(true) : []),
+    ]}
       : store.getTask(start.taskId)?.runtimeMode === 'user-sandbox'
       ? { dynamicTools: [
         ...(input.config.taskPlatformRollout.projectSwitchingEnabled ? projectSwitchDynamicTools() : []),

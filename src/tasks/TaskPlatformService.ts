@@ -54,6 +54,7 @@ type RepositoryViewIntent,type WorkspacePlan,
 } from '../projects/WorkspacePlanParser.js';
 import type { TaskRepositoryService } from '../repositories/TaskRepositoryService.js';
 import type { ResourceController } from '../runtime/ResourceController.js';
+import {HostWorkspaceScheduling, parseHostAccessRequest} from '../runtime/HostWorkspaceScheduling.js';
 import { SandboxRuntimeUpgradeRequiredError } from '../runtime/SandboxSupervisorClient.js';
 import type { SqliteStateStore } from '../state/SqliteStateStore.js';
 import { formatCompactTokens,formatExactTokens,TokenUsageLedger,type TokenBreakdown } from '../usage/TokenUsageLedger.js';
@@ -1334,6 +1335,8 @@ export class TaskPlatformService implements TaskControlOperations {
         const contextNow = this.clock().toISOString();
         this.store.activateTaskContext({
           id: `context_${randomUUID()}`, taskId, codexThreadId: opened.threadId, state: 'active', createdBy: input.userId,
+          ...(task.runtimeMode === 'host-workspace' && this.config.execution?.scheduling === 'adaptive'
+            ? {hostSchedulingToolRevision: 1} : {}),
           ...(this.media?.enabled() ? { mediaToolRevision: MEDIA_TOOL_REVISION } : {}),
           projectBindingToolRevision: this.bindingToolRevision(),
           createdAt: contextNow, updatedAt: contextNow,
@@ -1977,7 +1980,7 @@ Retry the original business operation directly. Do not start another authorizati
   }): Promise<FeishuOutgoingReply | undefined> {
     if (this.runtimeUpgradeOwners.has(input.userId)) return { text: '你的沙箱正在升级，请完成后再继续任务。' };
     let task = this.requireCurrentTask(input);
-    if (this.config.execution && input.internalOperationId && this.store.listTasks().some(other =>
+    if (this.config.execution && this.config.execution.scheduling !== 'adaptive' && input.internalOperationId && this.store.listTasks().some(other =>
       other.id !== task.id && other.runtimeMode === 'host-workspace' && other.activeTurnId))
       throw Error('Host workspace is busy; continuation remains pending.');
     task = this.enforceRestrictedExecutionProfile(task, input.userId);
@@ -2007,14 +2010,14 @@ Retry the original business operation directly. Do not start another authorizati
       return undefined;
     }
     if (task.identityMode === 'personal-agent' && input.chatType === 'group' && !input.internalOperationId) {
-      const activeTask = this.config.execution
+      const activeTask = this.config.execution && this.config.execution.scheduling !== 'adaptive'
         ? this.store.listTasks().find(candidate => candidate.runtimeMode === 'host-workspace' && candidate.activeTurnId)
         : task;
       const active = activeTask?.activeTurnId ? this.store.getTurn(activeTask.activeTurnId) : undefined;
       const supplementsActive = active && active.taskId === task.id && !isTerminal(active) && active.createdBy === input.userId
         && Boolean(input.rootId && input.rootId === active.sourceMessageId);
       if (!input.queuedGroupRequestId && !supplementsActive && (active && !isTerminal(active)
-        || (this.config.execution ? this.store.listTasks().some(candidate => candidate.runtimeMode === 'host-workspace' && candidate.pendingGroupRequests?.some(request => !request.failure))
+        || (this.config.execution && this.config.execution.scheduling !== 'adaptive' ? this.store.listTasks().some(candidate => candidate.runtimeMode === 'host-workspace' && candidate.pendingGroupRequests?.some(request => !request.failure))
           : task.pendingGroupRequests?.some(request => !request.failure)))) {
         const id = input.messageId ?? `group-request:${randomUUID()}`;
         if (!task.pendingGroupRequests?.some(request => request.id === id)) {
@@ -2230,6 +2233,8 @@ Retry the original business operation directly. Do not start another authorizati
     const turnProfile = { ...effectiveProfile, requestedAt: now };
     const turn: TurnRecord = {
       id: turnId, taskId: task.id, state: 'queued', submissionPhase: 'prepared',
+      ...(task.runtimeMode === 'host-workspace' && this.config.execution?.scheduling === 'adaptive'
+        ? {hostAccess: {state: 'discovering' as const}} : {}),
       internalOperationId: input.internalOperationId, prompt: input.text, createdBy: input.userId,
       sourceMessageId: input.messageId,
       sourceChatId: input.chatId,
@@ -2276,6 +2281,7 @@ Retry the original business operation directly. Do not start another authorizati
         .filter((value): value is string => Boolean(value)).join('\n');
       const chatModeContext = task.runtimeMode === 'host-workspace'
         ? '<manager_host_workspace>你使用所有者的本机账号，所有会话默认从统一 workspace 开始。LinkBot 不管理项目、仓库绑定或分支。按当前请求自行查找、clone 或进入仓库，遵循实际仓库 AGENTS.md，保留已有修改。使用本机 CLI 和已有授权；不向群成员索要授权，不自动提升到 root。不要调用项目绑定、项目切换或沙箱工具。文件访问不受 workspace 目录限制，但访问能力不代表可以向当前受众披露。Git 发布必须使用既有脚本及 Hook 校验，按实际 origin 判断。</manager_host_workspace>'
+          + (this.config.execution?.scheduling === 'adaptive' ? '<manager_host_scheduling>其他会话可能同时执行。先仅用只读命令定位本轮全部目标，不执行业务操作。业务操作（包括外部 CLI、clone、文件创建修改、测试、发布）前必须调用 host_execution_acquire 登记实际绝对路径、读写方式以及全部共享资源。新目录登记其已存在父目录。只读模式禁止任何写入。共享部署目标、数据库、端口、远端 Git ref 等使用稳定统一的资源名；无法确定影响范围则 sharedResources 包含 global。仅当任务不依赖未提交修改且适合基于 HEAD 独立完成时申请 worktree；普通目录只复制必要文件，不复制凭据、依赖目录或数据库。waiting 表示尚未获准执行，保持本轮等待，间隔至少 10 秒以相同参数重试，不得绕过或宣称成功。granted 后只在返回路径操作，副本结果不自动合并回原目录、不自动删除。worktree 不隔离 Git 公共配置、引用和远端；对这些共享状态的修改必须提前登记相同资源名。不同工作区必须使用不同测试输出目录/端口。目标发生变化则结束本轮并明确说明，不能自行扩大登记范围。调度不是权限沙箱。</manager_host_scheduling>' : '')
         : taskMode(task) === 'chat'
         ? '<manager_chat_mode>当前话题是纯对话，未绑定任何项目或仓库。不要声称已有项目工作区，也不要执行项目专属操作。根据当前用户请求的语义判断是否需要绑定现有项目，不要求固定句式。用户明确希望在某项目中继续分析或开发时，先调用 project_binding_catalog 获取授权目录，再调用 project_bind 申请绑定；名称有歧义时先澄清。目录中没有、但已在容器 clone 的项目可使用 project_import 直接登记绑定，不要求用户先手工修改项目配置。绑定工具成功后结束本轮，Manager 会在项目工作区继续原请求；工具返回排队状态不代表绑定已经完成。仅提及、引用、否定或创建新项目都不代表切换请求。不要从群名、引用历史或创建新项目的请求推断现有项目。</manager_chat_mode>'
         : undefined;
@@ -2684,13 +2690,15 @@ Retry the original business operation directly. Do not start another authorizati
   }
 
   private async ensureDynamicToolContext(task: TaskRecord): Promise<string | undefined> {
-    if (task.runtimeMode === 'host-workspace') return undefined;
+    const host = task.runtimeMode === 'host-workspace';
+    if (host && this.config.execution?.scheduling !== 'adaptive') return undefined;
     if (!task.codexThreadId || !this.contextsService) return undefined;
     const context = this.contextsService.reconcile(task.id);
-    const needsMedia = this.media?.enabled() && context?.mediaToolRevision !== MEDIA_TOOL_REVISION;
+    const needsHost = host && context?.hostSchedulingToolRevision !== 1;
+    const needsMedia = !host && this.media?.enabled() && context?.mediaToolRevision !== MEDIA_TOOL_REVISION;
     const needsBinding = task.runtimeMode === 'user-sandbox' && (taskMode(task) === 'chat' || this.config.taskPlatformRollout.projectSwitchingEnabled)
       && context?.projectBindingToolRevision !== this.bindingToolRevision();
-    if (!needsMedia && !needsBinding) return undefined;
+    if (!needsMedia && !needsBinding && !needsHost) return undefined;
     if (task.activeTurnId) throw new Error('Cannot upgrade dynamic tools while a turn is active.');
 
     const oldThreadId = context?.codexThreadId ?? task.codexThreadId;
@@ -2709,7 +2717,9 @@ Retry the original business operation directly. Do not start another authorizati
     });
     if (!opened.threadId) throw new Error('Dynamic tool upgrade did not create a Codex thread.');
     const migratedContext = await this.contextsService.adoptOpenedContext({
-      taskId: task.id, threadId: opened.threadId, createdBy: needsBinding ? 'system:project-binding-tool-upgrade' : 'system:media-tool-upgrade',
+      taskId: task.id, threadId: opened.threadId, createdBy: needsHost ? 'system:host-scheduling-tool-upgrade'
+        : needsBinding ? 'system:project-binding-tool-upgrade' : 'system:media-tool-upgrade',
+      ...(needsHost ? {hostSchedulingToolRevision: 1} : {}),
       ...(this.media?.enabled() ? { mediaToolRevision: MEDIA_TOOL_REVISION } : {}),
       projectBindingToolRevision: this.bindingToolRevision(),
     });
@@ -2725,7 +2735,8 @@ Retry the original business operation directly. Do not start another authorizati
       updatedAt: this.clock().toISOString(),
     }));
     this.startEventPump(task.id);
-    this.audit(needsBinding ? 'task.project_binding_tool_thread_upgraded' : 'task.media_tool_thread_upgraded', { taskId: task.id, oldThreadId, newThreadId: opened.threadId });
+    this.audit(needsHost ? 'task.host_scheduling_tool_thread_upgraded'
+      : needsBinding ? 'task.project_binding_tool_thread_upgraded' : 'task.media_tool_thread_upgraded', { taskId: task.id, oldThreadId, newThreadId: opened.threadId });
     const checkpoint = migratedContext.checkpointMemoryId
       ? this.store.getMemoryEntry(migratedContext.checkpointMemoryId)?.content
       : undefined;
@@ -3338,6 +3349,13 @@ Retry the original business operation directly. Do not start another authorizati
     const completionDeliveredByCard = await this.turnExperience?.event(experienceEvent) ?? false;
     if (event.type === 'backend.server_request' && event.method === 'item/tool/call') {
       const params = requireObject(event.params, 'dynamic tool params');
+      if (params.tool === 'host_execution_acquire') {
+        // Resource waits must not block completion/cancellation events on this task's pump.
+        void this.handleHostAccessToolCall(event).catch(error => {
+          if (this.store.db.open) this.audit('host_access.response_failed', {taskId: event.taskId, error: safeError(error)});
+        });
+        return;
+      }
       if (this.config.execution && typeof params.tool === 'string' && params.tool.startsWith('project_')) {
         await this.backend.respondToServerRequest({taskId: event.taskId, generation: event.generation, requestId: event.requestId,
           result: {success: false, contentItems: [{type: 'inputText', text: 'Project management is retired. Use native host tools in the workspace.'}]}});
@@ -4313,7 +4331,8 @@ Retry the original business operation directly. Do not start another authorizati
   private scheduleGroupRequests(taskId: string): void {
     if (this.closing) return;
     if (this.config.execution) {
-      const next = this.store.listTasks().filter(task => task.runtimeMode === 'host-workspace')
+      const next = this.store.listTasks().filter(task => task.runtimeMode === 'host-workspace'
+        && (this.config.execution?.scheduling !== 'adaptive' || !task.activeTurnId))
         .flatMap(task => (task.pendingGroupRequests ?? []).filter(request => !request.failure).map(request => ({taskId: task.id, request})))
         .sort((a,b) => Date.parse(a.request.queuedAt ?? '1970-01-01') - Date.parse(b.request.queuedAt ?? '1970-01-01'))[0];
       if (!next) return;
@@ -4335,7 +4354,8 @@ Retry the original business operation directly. Do not start another authorizati
 
   private async drainGroupRequest(taskId: string): Promise<void> {
     await this.store.withTaskLock(taskId, async () => {
-      if (this.config.execution && this.store.listTasks().some(task => task.runtimeMode === 'host-workspace' && task.activeTurnId)) return;
+      if (this.config.execution && this.config.execution.scheduling !== 'adaptive'
+        && this.store.listTasks().some(task => task.runtimeMode === 'host-workspace' && task.activeTurnId)) return;
       const task = this.store.getTask(taskId);
       if (!task || task.activeTurnId || task.pendingProjectBind || task.projectBindContinuation) return;
       const request = task.pendingGroupRequests?.find(candidate => !candidate.failure);
@@ -4365,7 +4385,7 @@ Retry the original business operation directly. Do not start another authorizati
           payload: {text: '这条排队请求未能确认执行，记录已保留；没有自动重复执行。'}});
         this.audit('group_queue.dispatch_failed', {taskId, requestId: request.id, error: safeError(error)});
       }
-      if (!this.store.getTask(taskId)?.activeTurnId) this.scheduleGroupRequests(taskId);
+      if (this.config.execution?.scheduling === 'adaptive' || !this.store.getTask(taskId)?.activeTurnId) this.scheduleGroupRequests(taskId);
     });
   }
 
@@ -4554,6 +4574,46 @@ Retry the original business operation directly. Do not start another authorizati
     } catch (error) {
       await respond(false, `Artifact publish failed: ${safeError(error)}`);
     }
+  }
+
+  private async handleHostAccessToolCall(event: Extract<CodexBackendEvent, {type: 'backend.server_request'}>): Promise<void> {
+    const respond = async (success: boolean, value: unknown) => this.backend.respondToServerRequest({
+      taskId: event.taskId, generation: event.generation, requestId: event.requestId,
+      result: {success, contentItems: [{type: 'inputText', text: JSON.stringify(value)}]},
+    });
+    try {
+      if (this.config.execution?.scheduling !== 'adaptive') throw Error('Adaptive host scheduling is disabled.');
+      const task = this.store.getTask(event.taskId);
+      const turn = task?.activeTurnId ? this.store.getTurn(task.activeTurnId) : undefined;
+      const params = requireObject(event.params, 'host access tool params');
+      if (!task || task.runtimeMode !== 'host-workspace' || !turn || isTerminal(turn)
+        || task.connectionGeneration !== event.generation
+        || params.threadId !== task.codexThreadId
+        || typeof params.turnId === 'string' && params.turnId !== turn.codexTurnId)
+        throw Error('Host access tool does not match the active native turn.');
+      await this.verifyResumablePersonalWork(task, turn);
+      const scheduler = new HostWorkspaceScheduling(this.store, this.config.execution.workspaceRoot);
+      const request = parseHostAccessRequest(params.arguments);
+      let lease = await scheduler.acquire(turn.id, request);
+      while (lease.state === 'waiting') {
+        this.outbox.enqueue({dedupeKey: `host-resource-wait:${turn.id}`, eventType: 'text',
+          target: this.bindingTarget(task.id, turn.id),
+          payload: {text: `这条任务存在资源冲突，暂时排队：${lease.reason}资源释放后会继续。`}});
+        await new Promise<void>(resolve => {const timer = setTimeout(resolve, 1_000); timer.unref();});
+        if (this.closing || !this.store.db.open) return;
+        if (this.store.getTask(task.id)?.connectionGeneration !== event.generation
+          || this.store.getTask(task.id)?.activeTurnId !== turn.id) return;
+        assertPersonalAgentWorkCurrent(this.config, this.store, this.store.getTask(task.id)!, this.store.getTurn(turn.id)!);
+        lease = await scheduler.acquire(turn.id, request);
+      }
+      await this.verifyResumablePersonalWork(this.store.getTask(task.id)!, this.store.getTurn(turn.id)!);
+      if (this.store.getTask(task.id)?.activeTurnId !== turn.id
+        || this.store.getTask(task.id)?.connectionGeneration !== event.generation) return;
+      this.audit('host_access.claim', {taskId: task.id, turnId: turn.id, state: lease.state,
+        isolated: Boolean(lease.locations)}, `host-access:${turn.id}:${lease.state}`);
+      await respond(true, {...lease,
+        instruction: 'Execute only against the returned paths. Keep all independent outputs; do not merge or delete worktrees/copies automatically.'});
+    } catch (error) {await respond(false, {error: safeError(error), instruction: 'Do not execute without a granted resource claim.'});}
   }
 
   private async handleMemoryToolCall(event: Extract<CodexBackendEvent, { type: 'backend.server_request' }>): Promise<void> {

@@ -10,9 +10,9 @@ import {sampleConfig} from '../helpers/fakes.js';
 import {createTmpDir} from '../helpers/tmp.js';
 
 describe('host workspace application', () => {
-  it('starts and recovers without Docker, projects or sandbox provisioning and exposes only delivery tools', async () => {
+  it.each([false,true])('starts without Docker/project tools and adds scheduling only when enabled (adaptive=%s)', async adaptive => {
     const root = await createTmpDir(), config = sampleConfig(root);
-    config.execution = {mode: 'host-workspace', workspaceRoot: root};
+    config.execution = {mode: 'host-workspace', workspaceRoot: root, ...(adaptive ? {scheduling:'adaptive' as const} : {})};
     config.personalAgent = {enabled: true, ownerUserId: 'ou_owner'};
     config.projects = []; config.liveCards.enabled = false;
     config.taskPlatformRollout.enabled = true; config.taskPlatformRollout.conversationScopedTasks = true;
@@ -60,6 +60,7 @@ describe('host workspace application', () => {
       const params = requests.find(request => request.method === 'thread/start')!.params;
       expect(params).toMatchObject({cwd: root, sandbox: 'danger-full-access', approvalPolicy: 'never'});
       expect(JSON.stringify(params.dynamicTools)).toContain('artifact_publish');
+      expect(JSON.stringify(params.dynamicTools).includes('host_execution_acquire')).toBe(adaptive);
       expect(JSON.stringify(params.dynamicTools)).not.toMatch(/project_|\/workspace\//);
       const reply = await app.controller.handleMessage({chatId: 'oc_1', chatType: 'group', userId: 'ou_owner', wasMentioned: true, text: '/project switch old'});
       expect(reply.text).toContain('不再需要');
