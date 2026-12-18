@@ -34,6 +34,8 @@ export interface FeishuIncomingMessage {
   mentions?: FeishuUserMention[];
   botOpenIdResolved?: boolean;
   source?: 'message' | 'bot_menu';
+  /** Derived from the authenticated receive event envelope, never from message content. */
+  groupUserEvent?: true;
   eventId?: string;
   /** Set only after server-side admission; never copied from platform event/body fields. */
   groupServiceVersion?: number;
@@ -134,6 +136,7 @@ interface LarkReceiveMessageEvent {
     }>;
   };
   sender?: {
+    sender_type?: string;
     sender_id?: {
       open_id?: string;
     };
@@ -371,6 +374,8 @@ export class LarkLongConnectionGateway implements FeishuGateway {
             ...(userMentions.length > 0 ? { mentions: userMentions } : {}),
             botOpenIdResolved: Boolean(this.botOpenId),
             source: 'message',
+            ...(message.chat_type === 'group' && message.message_id && data.sender?.sender_type === 'user'
+              ? {groupUserEvent: true as const} : {}),
           };
 
           let reply: FeishuOutgoingReply;

@@ -44,7 +44,8 @@ describe('host workspace application', () => {
       return {connection, close: async () => {await connection.close();}};
     };
     const app = createTaskPlatform({projectRoot: root, config, codexHomes: {project: join(root, 'codex'), global: join(root, 'codex')},
-      gateway: {isDetailReaderMember: async () => true, sendRenderedMessageToTarget: async () => undefined} as never,
+      gateway: {isDetailReaderMember: async () => false, isGroupBotPresent: async () => true,
+        verifyGroupServiceContext: async () => false, sendRenderedMessageToTarget: async () => undefined} as never,
       dependencies: {runtimeFactory: factory, dockerRunner: docker, hostSampler: {sample: async () => ({totalBytes: 100e9, usedBytes: 1e9, managerAndInfrastructureBytes: 1e9, activeTurnPeakReserveBytes: 1e9, readySlotReserveBytes: 0})}}});
     try {
       const nativeHealth = vi.spyOn(AppServerCodexBackend.prototype, 'healthCheck').mockResolvedValue({ok: true});
@@ -53,8 +54,13 @@ describe('host workspace application', () => {
       await app.recoverStartup();
       app.store.applyGroupServiceTransition({agentId: agentIdForApp(config.feishu.appId), chatId: 'oc_1', ownerUserId: 'ou_owner',
         status: 'enabled', source: 'owner', eventId: 'enable', expectedVersion: 0, occurredAt: 1, updatedAt: 'now'});
-      await app.controller.handleMessage({chatId: 'oc_1', chatType: 'group', userId: 'ou_member', wasMentioned: true,
-        messageId: 'host-input', groupServiceVersion: 1, text: 'inspect a repository in this workspace'});
+      const message = {chatId: 'oc_1', chatType: 'group' as const, userId: 'ou_member', wasMentioned: true,
+        source: 'message' as const, messageId: 'host-input', text: 'inspect a repository in this workspace'};
+      expect(await app.admitPersonalMessage!(message)).toBeUndefined();
+      const admitted = await app.admitPersonalMessage!({...message, groupUserEvent: true});
+      expect(admitted?.groupServiceVersion).toBe(1);
+      expect(await app.admitPersonalMessage!(admitted!)).toEqual(admitted);
+      await app.controller.handleMessage(admitted!);
       expect(app.store.listTasks()[0]).toMatchObject({mode: 'chat', runtimeMode: 'host-workspace', ownerUserId: 'ou_owner'});
       expect(app.store.listTasks()[0].projectId).toBeUndefined();
       const params = requests.find(request => request.method === 'thread/start')!.params;

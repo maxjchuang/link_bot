@@ -556,6 +556,8 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   });
   if (!host) service.setDynamicProjectCatalog(dynamicCatalog);
   service.setPersonalMemberVerifier(async (chatId, userId) => await input.gateway.isDetailReaderMember?.(chatId, userId) === true);
+  const isBotPresent = async (chatId: string) => await input.gateway.isGroupBotPresent?.(chatId) === true;
+  service.setGroupBotVerifier(isBotPresent);
   service.setPersistedTaskStopper(async task => {
     if (task.runtimeMode !== 'user-sandbox') {await provisioner.stop(task); return;}
     const sandbox = store.getUserSandboxByOwner(task.ownerUserId);
@@ -835,7 +837,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     clock,
   );
   const personalAdmission = new PersonalAgentAdmission(input.config, store,
-    async (chatId, userId) => await input.gateway.verifyGroupServiceContext?.(chatId, userId) === true);
+    async (chatId, userId) => await input.gateway.verifyGroupServiceContext?.(chatId, userId) === true, isBotPresent);
   const groups = input.config.personalAgent?.enabled ? new GroupService({store,
     agentId: agentIdForApp(input.config.feishu.appId), ownerUserId: input.config.personalAgent.ownerUserId,
     verifyGroup: async chatId => await input.gateway.isGroupBotPresent?.(chatId) === true, clock,
@@ -855,7 +857,8 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     },
     admitPersonalMessage: async message => {
       const admitted = await personalAdmission.admit({chatId: message.chatId, chatType: message.chatType,
-        userId: message.userId, topicId: message.threadId, messageId: message.messageId});
+        userId: message.userId, topicId: message.threadId, messageId: message.messageId},
+        message.source === 'message' && message.groupUserEvent === true);
       if (!admitted) return undefined;
       const {groupServiceVersion: _untrusted, ...incoming} = message;
       return {...incoming, ...(admitted.groupServiceVersion !== undefined ? {groupServiceVersion: admitted.groupServiceVersion} : {})};

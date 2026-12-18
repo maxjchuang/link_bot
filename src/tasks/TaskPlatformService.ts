@@ -172,6 +172,26 @@ export class TaskPlatformService implements TaskControlOperations {
   }
   private authBroker?: AuthBroker;
   private personalMemberVerifier?: (chatId: string, userId: string) => Promise<boolean>;
+  private groupBotVerifier?: (chatId: string) => Promise<boolean>;
+
+  setGroupBotVerifier(verify: (chatId: string) => Promise<boolean>): void {
+    this.groupBotVerifier = verify;
+  }
+
+  // Only ordinary dispatch and its resource claims can use the original sender proof.
+  private async verifyOrdinaryRequest(task: TaskRecord, turn: TurnRecord): Promise<void> {
+    const admission = turn.sourceMessageId && task.identityMode === 'personal-agent'
+      ? this.store.getInboundAdmissionByExternalMessageId(turn.sourceMessageId) : undefined;
+    const message = admission?.rawPayload;
+    if (!message?.groupUserEvent) return this.verifyResumablePersonalWork(task, turn);
+    assertPersonalAgentWorkCurrent(this.config, this.store, task, turn);
+    const scope = this.store.getTaskScope(task.id);
+    if (!scope?.chatId || message.chatType !== 'group' || message.chatId !== scope.chatId
+      || message.threadId !== scope.topicId || message.userId !== turn.createdBy
+      || message.messageId !== turn.sourceMessageId || message.groupServiceVersion !== turn.groupServiceVersion
+      || !await this.groupBotVerifier?.(scope.chatId)) throw Error('personal_agent_invalid_group_event');
+    assertPersonalAgentWorkCurrent(this.config, this.store, task, turn);
+  }
   private persistedTaskStopper?: (task: TaskRecord) => Promise<void>;
 
   setPersistedTaskStopper(stop: (task: TaskRecord) => Promise<void>): void {this.persistedTaskStopper = stop;}
@@ -4372,7 +4392,8 @@ Retry the original business operation directly. Do not start another authorizati
       if (existing?.submissionPhase === 'accepted') {remove(); this.scheduleGroupRequests(taskId); return;}
       try {
         if (this.requireCurrentTask(request.input).id !== taskId) throw Error('Queued request scope changed.');
-        await this.verifyResumablePersonalWork(task, {...existing, id: existing?.id ?? operationId, taskId,
+        await this.verifyOrdinaryRequest(task, {...existing, id: existing?.id ?? operationId, taskId,
+          sourceMessageId: request.input.messageId,
           createdBy: request.input.userId, groupServiceVersion: request.input.groupServiceVersion,
           prompt: request.input.text, state: 'queued', createdAt: task.createdAt, updatedAt: task.updatedAt});
         const reply = await this.sendLocked({...request.input, queuedGroupRequestId: request.id,
@@ -4596,7 +4617,7 @@ Retry the original business operation directly. Do not start another authorizati
         || params.threadId !== task.codexThreadId
         || typeof params.turnId === 'string' && params.turnId !== turn.codexTurnId)
         throw Error('Host access tool does not match the active native turn.');
-      await this.verifyResumablePersonalWork(task, turn);
+      await this.verifyOrdinaryRequest(task, turn);
       const scheduler = new HostWorkspaceScheduling(this.store, this.config.execution.workspaceRoot);
       const request = parseHostAccessRequest(params.arguments);
       let lease = await scheduler.acquire(turn.id, request);
@@ -4611,7 +4632,7 @@ Retry the original business operation directly. Do not start another authorizati
         assertPersonalAgentWorkCurrent(this.config, this.store, this.store.getTask(task.id)!, this.store.getTurn(turn.id)!);
         lease = await scheduler.acquire(turn.id, request);
       }
-      await this.verifyResumablePersonalWork(this.store.getTask(task.id)!, this.store.getTurn(turn.id)!);
+      await this.verifyOrdinaryRequest(this.store.getTask(task.id)!, this.store.getTurn(turn.id)!);
       if (this.store.getTask(task.id)?.activeTurnId !== turn.id
         || this.store.getTask(task.id)?.connectionGeneration !== event.generation) return;
       this.audit('host_access.claim', {taskId: task.id, turnId: turn.id, state: lease.state,

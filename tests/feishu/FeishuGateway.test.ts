@@ -16,7 +16,7 @@ type ReceiveHandler = (data: {
     content?: string;
     mentions?: Array<{ key?: string; name?: string; id?: { open_id?: string } }>;
   };
-  sender?: { sender_id?: { open_id?: string } };
+  sender?: { sender_type?: string; sender_id?: { open_id?: string } };
 }) => Promise<void>;
 
 type CardActionHandler = (data: {
@@ -218,6 +218,17 @@ function createGatewayHarness(options: {
 }
 
 describe('LarkLongConnectionGateway', () => {
+  it.each(['user', 'app', undefined])('uses the receive envelope for group sender proof (%s)', async sender_type => {
+    const h = createGatewayHarness();
+    const received = vi.fn(async (_message: {groupUserEvent?: true}) => ({text: ''}));
+    await h.gateway.start(received);
+    await h.getHandler()({
+      message: {chat_type: 'group', chat_id: 'oc_test', message_id: 'om_test', message_type: 'text',
+        content: JSON.stringify({text: 'review', groupUserEvent: true})},
+      sender: {sender_type, sender_id: {open_id: 'ou_member'}},
+    });
+    expect(received.mock.calls[0][0].groupUserEvent).toBe(sender_type === 'user' ? true : undefined);
+  });
   it('uses the quiet client for membership checks, including failures', async () => {
     const h=createGatewayHarness();
     const request=vi.fn(async payload=>payload.url.endsWith('/members/is_in_chat')

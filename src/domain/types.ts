@@ -409,6 +409,8 @@ export interface InboundAdmissionRecord {
 }
 
 export interface ClaimInboundMessageInput {
+  groupUserEvent?: true;
+  groupServiceVersion?: number;
   /** Persisted topic identity for safe recovery of undelivered inputs. */
   threadId?: string;
   messageId?: string;

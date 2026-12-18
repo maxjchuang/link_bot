@@ -11,9 +11,10 @@ export class PersonalAgentAdmission {
   constructor(private readonly config: Pick<BotConfig, 'personalAgent'|'feishu'|'restrictChatIds'|'allowedChatIds'>,
     private readonly store: Pick<SqliteStateStore, 'getGroupService'|'applyGroupServiceTransition'>,
     /** Fresh verification of both the requesting member and this bot's presence. */
-    private readonly isCurrentMember: (chatId: string, userId: string) => Promise<boolean>) {}
+    private readonly isCurrentMember: (chatId: string, userId: string) => Promise<boolean>,
+    private readonly isBotPresent?: (chatId: string) => Promise<boolean>) {}
 
-  async admit(actor: TaskActorContext): Promise<TaskActorContext | undefined> {
+  async admit(actor: TaskActorContext, groupUserEvent = false): Promise<TaskActorContext | undefined> {
     const mode = this.config.personalAgent;
     if (!mode?.enabled || !actor.userId || !actor.chatId) return undefined;
     // Strip any supplied epoch. Only a server-side grant may populate this field.
@@ -23,7 +24,12 @@ export class PersonalAgentAdmission {
     const agentId = agentIdForApp(this.config.feishu.appId);
     const before = this.store.getGroupService(agentId, actor.chatId);
     if (before && before.ownerUserId !== mode.ownerUserId || groupDisabledByOwner(before)) return undefined;
-    try {if (!await this.isCurrentMember(actor.chatId, actor.userId)) return undefined;}
+    try {
+      const verified = groupUserEvent && actor.messageId
+        ? await this.isBotPresent?.(actor.chatId)
+        : await this.isCurrentMember(actor.chatId, actor.userId);
+      if (!verified) return undefined;
+    }
     catch {return undefined;}
     if (!this.config.personalAgent?.enabled || this.config.personalAgent.ownerUserId !== mode.ownerUserId) return undefined;
     let after = this.store.getGroupService(agentId, actor.chatId);

@@ -220,6 +220,37 @@ describe('TaskPlatformService', () => {
       expect(h.store.getTask(taskId)?.pendingGroupRequests).toHaveLength(0);
     } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
   });
+  it.each(['valid','wrong-user','wrong-topic','wrong-epoch','bot-left'])('checks queued group event proof through resource acquisition (%s)', async scenario => {
+    const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
+    let taskId: string | undefined;
+    try {
+      h.config.execution = {mode: 'host-workspace', workspaceRoot: h.root, scheduling: 'adaptive'};
+      const actor = {chatType: 'group' as const, chatId: 'oc_agent_test', groupServiceVersion: 1,
+        userId: 'ou_member_a', topicId: 'omt_test', messageId: 'om_review', text: 'review'};
+      ({taskId} = await h.service.createTask({...actor, mode: 'chat'}));
+      h.store.claimInboundMessage({...actor, groupUserEvent: true,
+        threadId: scenario === 'wrong-topic' ? 'omt_other' : actor.topicId,
+        userId: scenario === 'wrong-user' ? 'ou_other' : actor.userId,
+        groupServiceVersion: scenario === 'wrong-epoch' ? 2 : 1});
+      h.store.completeInboundMessage(actor.messageId);
+      h.store.updateTask(taskId, task => ({...task, pendingGroupRequests: [{id: actor.messageId, input: actor}]}));
+      h.service.setPersonalMemberVerifier(async () => false);
+      h.service.setGroupBotVerifier(async () => scenario !== 'bot-left');
+      await h.service.resumeQueuedGroupRequests(taskId);
+      if (scenario !== 'valid') {
+        expect(h.backend.startedTurns).toHaveLength(0);
+        expect(h.store.getTask(taskId)?.pendingGroupRequests?.[0].failure).toContain('invalid_group_event');
+        return;
+      }
+      expect(h.backend.startedTurns).toHaveLength(1);
+      const task = h.store.getTask(taskId)!;
+      h.backend.emit(taskId, {type: 'backend.server_request', taskId, generation: task.connectionGeneration!,
+        requestId: 'claim', method: 'item/tool/call', params: {tool: 'host_execution_acquire', threadId: task.codexThreadId,
+          arguments: {paths: [h.root], mode: 'read', sharedResources: [], isolation: 'none'}}});
+      await waitFor(() => h.backend.responses.some(r => r.requestId === 'claim'));
+      expect(h.backend.responses.find(r => r.requestId === 'claim')?.result).toMatchObject({success: true});
+    } finally {h.approvals.dispose(); if (taskId) await h.stop(taskId); else h.store.close();}
+  });
   it('does not execute queued work after the requester leaves the group', async () => {
     const h = await createHarness(undefined, true, true, false, undefined, undefined, undefined, false, undefined, undefined, true);
     let taskId: string | undefined;
