@@ -7,6 +7,7 @@ import { initializeProjectCodexHome } from './codex/CodexHome.js';
 import { LarkLongConnectionGateway } from './feishu/FeishuGateway.js';
 import { renderFeishuMessage } from './feishu/FeishuMessageRenderer.js';
 import { sanitizePublicAnswerText } from './details/DetailSanitizer.js';
+import { replyPrivacy } from './details/ReplyPrivacy.js';
 import { SensitiveReplyDelivery } from './details/SensitiveReplyDelivery.js';
 import { AppServerCodexBackend } from './appserver/AppServerCodexBackend.js';
 import { HostAppServerSession } from './host/HostAppServerSession.js';
@@ -43,7 +44,9 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
   await mkdir(stateDir, { recursive: true });
   const codexHome = await initializeProjectCodexHome({ projectRoot });
   installHostCodexCommandPolicy(codexHome.codexHome, realPm2);
+  const privacy = replyPrivacy(config);
   const backend = new AppServerCodexBackend({
+    threadDefaults: {developerInstructions: privacy.instructions},
     fullAccess: Boolean(config.execution),
     command: config.codex.command,
     maxFrameBytes: config.runtime?.appServerMaxFrameBytes,
@@ -55,7 +58,7 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
     config.sensitiveReplyDeliveryEnabled !== false);
   const statePath = config.runtime?.statePath ?? resolve(projectRoot, '.link-bot/task-platform.sqlite');
   const appServerCardStore = new SqliteAppServerTurnCardStore(statePath);
-  const turnDetails = createTurnDetailRuntime(statePath);
+  const turnDetails = createTurnDetailRuntime(statePath, undefined, privacy.format);
   const inlinePublisher = new InlineTurnDetailPublisher(turnDetails.store, turnDetails.resources, notifier, undefined, turnDetails.audit,
     config.liveCards.inlineTimelineMaxItems);
   const cardRecovery = new FeishuAppServerTurnExperience(
@@ -76,6 +79,7 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
         },
       } : undefined,
       turnDetails.telemetry,
+      undefined, privacy.format,
     );
   const turnExperience = config.liveCards.enabled ? cardRecovery : undefined;
   const session = new HostAppServerSession({
@@ -86,6 +90,7 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
     ...(turnExperience ? { turnExperience } : {}),
     ...(turnDetails ? { turnDetails: turnDetails.sink } : {}),
     prepareFinalText: async (message, text) => deliverMarkdownAttachments(await sensitiveReplies.prepare({
+      identityMode: config.personalAgent?.enabled ? 'personal-agent' : 'legacy',
       requesterUserId: message.userId ?? '', ownerUserId: message.userId ?? '',
       chatId: message.chatId, sourceMessageId: message.messageId,
     }, text), config.execution?.workspaceRoot ?? project!.path, { chatId: message.chatId, replyToMessageId: message.messageId }, notifier),
@@ -98,7 +103,9 @@ export async function startHostManager(projectRoot = cwd()): Promise<void> {
     notify: async (message, text, completed) => notifier.sendRenderedMessageToTarget({
       chatId: message.chatId, replyToMessageId: message.messageId,
     }, renderFeishuMessage({
-      kind: completed ? 'completion' : 'error', bodyMarkdown: sanitizePublicAnswerText(text), fallbackText: sanitizePublicAnswerText(text),
+      kind: completed ? 'completion' : 'error',
+      bodyMarkdown: completed ? privacy.format(text) : sanitizePublicAnswerText(text),
+      fallbackText: completed ? privacy.format(text) : sanitizePublicAnswerText(text),
     }, { verbosity: config.ui.verbosity })),
     afterTurnCompleted: async () => { await restartCoordinator.handoffAfterTurn(); },
     isRestartPending: async () => restartCoordinator.isDraining(),

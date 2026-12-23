@@ -296,6 +296,7 @@ export async function loadConfig(projectRoot: string): Promise<BotConfig> {
       refreshIntervalMs: optionalRefreshInterval(liveCards.refreshIntervalMs, 1000, 'liveCards.refreshIntervalMs'),
     },
     sensitiveReplyDeliveryEnabled: optionalBoolean(record.sensitiveReplyDeliveryEnabled, true, 'sensitiveReplyDeliveryEnabled'),
+    ...(record.replyPrivacyPrompt === undefined ? {} : {replyPrivacyPrompt: requireString(record.replyPrivacyPrompt, 'replyPrivacyPrompt')}),
     runtime: normalizeRuntime(runtime, projectRoot),
     userSandboxes: normalizeUserSandboxes(userSandboxes),
     taskPool: normalizedTaskPool,

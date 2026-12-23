@@ -227,6 +227,7 @@ export class FeishuGatewayOutboxTransport implements FeishuOutboxTransport {
     private readonly turnArtifacts?: TurnDetailArtifactService,
     private readonly cardTelemetry?: CardTelemetry,
     private readonly cardClock: () => Date = () => new Date(),
+    private readonly formatAnswer = sanitizePublicAnswerText,
   ) {}
 
   async deliver(record: FeishuOutboxRecord): Promise<void | { messageId: string; messageAppLink?: string }> {
@@ -381,7 +382,7 @@ export class FeishuGatewayOutboxTransport implements FeishuOutboxTransport {
       const resolvedText = this.resolveSourceReferences && typeof payload.taskId === 'string'
         ? await this.resolveSourceReferences(payload.taskId, text).catch(() => text)
         : text;
-      const deliveredText = sanitizePublicAnswerText(resolvedText);
+      const deliveredText = payload.status === 'completed' ? this.formatAnswer(resolvedText) : sanitizePublicAnswerText(resolvedText);
       await this.gateway.sendRenderedMessageToTarget(target, renderFeishuMessage({
         kind: payload.status === 'completed' ? 'completion' : 'error',
         bodyMarkdown: deliveredText, fallbackText: deliveredText,

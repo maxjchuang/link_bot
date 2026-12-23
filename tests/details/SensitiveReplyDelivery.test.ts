@@ -18,10 +18,11 @@ async function fixture() {
 }
 
 describe('sensitive reply private delivery', () => {
-  it('never privately forwards hidden content in personal-agent mode', async () => {
+  it('preserves model-reviewed examples and never privately forwards personal-agent replies', async () => {
     const f = await fixture();
-    const reply = await f.delivery.prepare({...context, identityMode: 'personal-agent', requesterUserId: 'ou_requester'}, raw);
-    expect(reply).not.toContain('fake-private-authorization');
+    const answer = '示例\n{"attachmentToken":"demo","nextPageToken":"example"}\n真实凭据已省略。';
+    const reply = await f.delivery.prepare({...context, identityMode: 'personal-agent', requesterUserId: 'ou_requester'}, answer);
+    expect(reply).toBe(answer);
     expect(reply).not.toContain('私聊发送');
     expect(f.send).not.toHaveBeenCalled(); expect(f.verify).not.toHaveBeenCalled();
   });

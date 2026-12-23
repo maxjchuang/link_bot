@@ -106,6 +106,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
     },
     private readonly telemetry?: CardTelemetry,
     private readonly authorizePublication?: (record: AppServerTurnCardRecord) => Promise<boolean>,
+    private readonly formatAnswer = sanitizePublicAnswerText,
   ) {}
 
   async requestChanged(request: AppServerRequestRecord): Promise<void> {
@@ -235,7 +236,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
         const resolvedAnswer = this.resolveSourceReferences
           ? await this.resolveSourceReferences(event.taskId, originalAnswer).catch(() => originalAnswer)
           : originalAnswer;
-        const answer = sanitizePublicAnswerText(resolvedAnswer);
+        const answer = snapshot.phase === 'completed' ? this.formatAnswer(resolvedAnswer) : sanitizePublicAnswerText(resolvedAnswer);
         const rendered = renderFeishuMessage({
           kind: snapshot.phase === 'completed' ? 'completion' : 'error',
           bodyMarkdown: answer, fallbackText: answer,
@@ -316,7 +317,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
       const resolvedAnswer = this.resolveSourceReferences
         ? await this.resolveSourceReferences(record.taskId, originalAnswer).catch(() => originalAnswer)
         : originalAnswer;
-      const answer = sanitizePublicAnswerText(resolvedAnswer);
+      const answer = resolution.status === 'completed' ? this.formatAnswer(resolvedAnswer) : sanitizePublicAnswerText(resolvedAnswer);
       const rendered = renderFeishuMessage({
         kind: resolution.status === 'completed' ? 'completion' : 'error', bodyMarkdown: answer, fallbackText: answer,
       }, { verbosity: 'normal' });
@@ -366,7 +367,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
     } catch { /* Keep the same layout and explicitly report incomplete result retention. */ }
     if (!record.structuredView) return undefined;
     const available = result && (!result.hasMore || record.detailCardRef) ? result : undefined;
-    const full = sanitizePublicAnswerText(answer);
+    const full = answer;
     // The storage browser's 2,000-code-point page size is NOT the card capacity.
     // Prefer the entire public answer whenever the serialized card can hold it.
     const canonical = available && !available.hasMore ? available.text : full;
@@ -508,7 +509,7 @@ export class FeishuAppServerTurnExperience implements AppServerTurnExperience {
       }
       if (error instanceof CardKitApiError && (error.category === 'permanent' || error.category === 'payload')) {
         if (!record.structuredView) {
-          const text = sanitizePublicAnswerText(record.snapshot?.finalAnswer ?? '').trim();
+          const text = this.formatAnswer(record.snapshot?.finalAnswer ?? '').trim();
           if (!text) return this.quarantineFinal(record.id, 'permanent');
           this.store.update(record.id, (current) => ({ ...current,
             finalizationIntent: { ...current.finalizationIntent!, fallbackText: boundedFallbackText(text) } }));

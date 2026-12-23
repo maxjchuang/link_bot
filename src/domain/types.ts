@@ -270,6 +270,7 @@ export interface BotConfig {
   liveCards: LiveCardsConfig;
   /** Independent kill switch; never turns off public/log redaction. */
   sensitiveReplyDeliveryEnabled?: boolean;
+  replyPrivacyPrompt?: string;
   runtime?: RuntimeConfig;
   userSandboxes?: UserSandboxesConfig;
   taskPool: TaskPoolConfig;

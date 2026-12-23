@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { EncryptedUserCredentialStore } from '../auth/EncryptedUserCredentialStore.js';
 import type { FeishuGateway } from '../feishu/FeishuGateway.js';
 import { DetailSanitizer, sanitizePublicAnswerText } from './DetailSanitizer.js';
+import { formatModelReply } from './ReplyPrivacy.js';
 
 export interface SensitiveReplyContext {
   identityMode?: 'legacy' | 'personal-agent';
@@ -32,7 +33,7 @@ export class SensitiveReplyDelivery {
   }
 
   async prepare(context: SensitiveReplyContext, text: string): Promise<string> {
-    if (context.identityMode === 'personal-agent') return sanitizePublicAnswerText(text);
+    if (context.identityMode === 'personal-agent') return formatModelReply(text);
     const key = JSON.stringify([context.chatId, context.sourceMessageId, context.requesterUserId]);
     const prior = this.preparations.get(key);
     if (prior) return prior;

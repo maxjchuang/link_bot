@@ -14,6 +14,7 @@ describe('host workspace application', () => {
     const root = await createTmpDir(), config = sampleConfig(root);
     config.execution = {mode: 'host-workspace', workspaceRoot: root, ...(adaptive ? {scheduling:'adaptive' as const} : {})};
     config.personalAgent = {enabled: true, ownerUserId: 'ou_owner'};
+    config.replyPrivacyPrompt = '根据受众判断示例能否公开';
     config.projects = []; config.liveCards.enabled = false;
     config.taskPlatformRollout.enabled = true; config.taskPlatformRollout.conversationScopedTasks = true;
     config.userSandboxes = {enabled: false, enabledOwners: [], legacyFallbackEnabled: false, maxAppServersPerUser: 1,
@@ -65,6 +66,8 @@ describe('host workspace application', () => {
       expect(app.store.listTasks()[0].projectId).toBeUndefined();
       const params = requests.find(request => request.method === 'thread/start')!.params;
       expect(params).toMatchObject({cwd: root, sandbox: 'danger-full-access', approvalPolicy: 'never'});
+      expect(JSON.stringify(requests.find(request => request.method === 'turn/start')!.params.input))
+        .toContain(config.replyPrivacyPrompt);
       expect(JSON.stringify(params.dynamicTools)).toContain('artifact_publish');
       expect(JSON.stringify(params.dynamicTools).includes('host_execution_acquire')).toBe(adaptive);
       expect(JSON.stringify(params.dynamicTools)).not.toMatch(/project_|\/workspace\//);

@@ -8,7 +8,7 @@ import { TurnDetailMaintenance } from './TurnDetailMaintenance.js';
 import { TurnDetailTelemetry } from './TurnDetailTelemetry.js';
 import { TurnDetailAccessAudit } from './TurnDetailAccessAudit.js';
 
-export function createTurnDetailRuntime(statePath: string, clock: () => Date = () => new Date()): {
+export function createTurnDetailRuntime(statePath: string, clock: () => Date = () => new Date(), formatAnswer?: (text: string) => string): {
   sink: AppServerTurnDetailSink; store?: SqliteTurnDetailStore; resources?: DetailResourceStore; views?: DetailViewStore;
   results?: TurnResultStore; maintenance?: TurnDetailMaintenance; telemetry?: TurnDetailTelemetry; audit?: TurnDetailAccessAudit; maintain(): void; flush(): Promise<void>; close(): Promise<void>;
 } {
@@ -24,7 +24,7 @@ export function createTurnDetailRuntime(statePath: string, clock: () => Date = (
       allocated: (id, ownerKey) => store!.registerResource(id, ownerKey), removed: (id) => store!.forgetResource(id),
     });
     views = new DetailViewStore(statePath, clock);
-    results = new TurnResultStore(statePath);
+    results = new TurnResultStore(statePath, formatAnswer);
     maintenance = new TurnDetailMaintenance(statePath, resources, clock);
     try { telemetry = new TurnDetailTelemetry(statePath); } catch { /* Metrics are never a recording prerequisite. */ }
     try { audit = new TurnDetailAccessAudit(statePath, clock); } catch { /* Reads fail closed; execution/recording can continue. */ }

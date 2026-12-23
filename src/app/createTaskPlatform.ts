@@ -28,6 +28,7 @@ import {readPublishedCardAnswer} from '../conversation/PublishedCardHistory.js';
 import { FeishuTurnDetailController } from '../details/FeishuTurnDetailController.js';
 import { InlineTurnDetailPublisher } from '../details/InlineTurnDetails.js';
 import { SensitiveReplyDelivery } from '../details/SensitiveReplyDelivery.js';
+import { replyPrivacy } from '../details/ReplyPrivacy.js';
 import { artifactAccessPolicy,TurnDetailArtifactService } from '../details/TurnDetailArtifactService.js';
 import { createTurnDetailRuntime } from '../details/TurnDetailRuntime.js';
 import type { BotConfig,CodexHomePaths } from '../domain/types.js';
@@ -177,7 +178,8 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
   if (!host) migrateWorkerExecutionDefaults(store, input.config, clock);
   const appServerCardStore = new SqliteAppServerTurnCardStore(statePath, clock);
   // The flag controls presentation only; rollback must not restore raw persistence or stop retention.
-  const turnDetails = createTurnDetailRuntime(statePath, clock);
+  const privacy = replyPrivacy(input.config);
+  const turnDetails = createTurnDetailRuntime(statePath, clock, privacy.format);
   const inlinePublisher = new InlineTurnDetailPublisher(turnDetails.store, turnDetails.resources, input.gateway, clock, turnDetails.audit,
     input.config.liveCards.inlineTimelineMaxItems);
   const diagnostics = new TaskPlatformDiagnostics(store, clock);
@@ -365,7 +367,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
     ? new TurnDetailArtifactService(turnDetails.store, turnDetails.resources, turnDetails.results,
       (actor) => artifactAccessPolicy(input.gateway, actor), input.gateway, media, clock,
       Math.min(mediaConfig.maxFileBytes, 50 * 1024 * 1024), turnDetails.telemetry, turnDetails.audit, authorizeDetailIdentity) : undefined;
-  const outbox = new FeishuOutbox(store, new FeishuGatewayOutboxTransport(input.gateway, store, media, resolveSourceReferences, turnArtifacts, turnDetails.telemetry, clock), clock,
+  const outbox = new FeishuOutbox(store, new FeishuGatewayOutboxTransport(input.gateway, store, media, resolveSourceReferences, turnArtifacts, turnDetails.telemetry, clock, privacy.format), clock,
     async record => {
       const payload = record.payload && typeof record.payload === 'object' ? record.payload as Record<string, unknown> : {};
       const request = typeof payload.requestId === 'string' ? store.getAppServerRequest(payload.requestId) : undefined;
@@ -525,6 +527,7 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
           return record.target.chatId === scope.chatId && record.target.topicId === scope.topicId;
         } catch {return false;}
       },
+      privacy.format,
     );
   const turnExperience = input.config.liveCards.enabled ? cardRecovery : undefined;
   const unsubscribeApprovalState = approvals.subscribe(async (request) => { await turnExperience?.requestChanged(request); });

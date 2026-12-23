@@ -8,7 +8,7 @@ import { sanitizePublicAnswerText } from './DetailSanitizer.js';
 /** Internal storage only. Callers must authorize the saved scope before reading an answer. */
 export class TurnResultStore {
   private readonly db: Database.Database;
-  constructor(path: string) {
+  constructor(path: string, private readonly formatAnswer = sanitizePublicAnswerText) {
     this.db = new Database(path);
     try { migrateSqliteSchema(this.db); } catch (error) { this.db.close(); throw error; }
   }
@@ -16,9 +16,7 @@ export class TurnResultStore {
   /** Accept only finalized public text, never raw reasoning or tool output. First result wins. */
   save(identity: DetailTurnIdentity, scope: DetailScope, answer: string, endedAt: string): void {
     if (!Number.isFinite(Date.parse(endedAt)) || answer.includes('\0')) throw new Error('invalid_result');
-    // The full public answer is already in memory. Preserve long ordinary lines,
-    // while applying the same known-secret redaction before new persistence.
-    const safe = sanitizePublicAnswerText(answer);
+    const safe = this.formatAnswer(answer);
     this.db.prepare(`INSERT OR IGNORE INTO turn_results(turn_key,scope,answer,answer_length,ended_at)
       VALUES(?,?,?,length(?),?)`).run(detailTurnKey(identity), JSON.stringify(scope), safe, safe, endedAt);
   }

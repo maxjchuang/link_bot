@@ -143,6 +143,24 @@ describe('FeishuAppServerTurnExperience', () => {
       expect(store.get(record.id)?.state).toBe(structuredView ? 'creating' : 'finalizing');
     } finally { experience.dispose(); store.close(); }
   });
+  it('keeps model-reviewed JSON intact in the completed card and saved answer', async () => {
+    const {formatModelReply} = await import('../../src/details/ReplyPrivacy.js');
+    const gateway = {createCardKitEntity: vi.fn(async () => ({cardId: 'card'})),
+      sendCardKitEntityToTarget: vi.fn(async () => ({messageId: 'message'})),
+      updateCardKitElement: vi.fn(), replaceCardKitEntity: vi.fn(async () => undefined)};
+    const saveResult = vi.fn();
+    const experience = new FeishuAppServerTurnExperience(gateway, 1000, undefined, undefined, 'task_platform',
+      undefined, {enabled: true, registerCard: () => 'a'.repeat(32), saveResult}, undefined, undefined, formatModelReply);
+    const text = '示例\n{"attachmentToken":"demo","text":"a.png"}\n下一行';
+    try {
+      await experience.accepted({taskId: 'task', turnId: 'local', target: {chatId: 'chat'}});
+      await experience.event({type: 'turn.started', taskId: 'task', threadId: 'thread', turnId: 'remote'});
+      await experience.event({type: 'turn.completed', taskId: 'task', threadId: 'thread', turnId: 'remote',
+        status: 'completed', turn: {items: [{type: 'agentMessage', text}]}});
+      expect(saveResult.mock.calls[0][1]).toBe(text);
+      expect(JSON.stringify(gateway.replaceCardKitEntity.mock.calls)).toContain('attachmentToken');
+    } finally {experience.dispose();}
+  });
   it('rolls back only the new UI while keeping public-result persistence and redaction', async () => {
     const gateway = { createCardKitEntity: vi.fn(async () => ({ cardId: 'card' })),
       sendCardKitEntityToTarget: vi.fn(async () => ({ messageId: 'message' })), updateCardKitElement: vi.fn(async () => undefined),
