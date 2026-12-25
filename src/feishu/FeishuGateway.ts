@@ -493,15 +493,20 @@ export class LarkLongConnectionGateway implements FeishuGateway {
             await this.sendReply(originChatId, incomingAction, reply);
             if (reply.toast) return { toast: reply.toast };
           };
-          if (!detailAction) return execute();
+          const groupModelCard = incomingAction.chatType === 'group'
+            && incomingAction.action.kind === 'model_select' && incomingAction.action.issuedGroupServiceVersion !== undefined;
+          if (!detailAction && !groupModelCard) return execute();
           // A slow read must not exceed the platform callback deadline. This acknowledges
           // receipt only: authorization/publication still run to completion, and failures
           // are delivered by execute() as a normal safe reply, never as a success toast.
-          const done = execute().catch(() => ({ toast: { type: 'error' as const, content: '详情暂不可用，请重试。' } }));
+          const done = execute().catch(() => ({ toast: { type: 'error' as const,
+            content: detailAction ? '详情暂不可用，请重试。' : '模型设置暂不可用，请重试。' } }));
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             return await Promise.race([done, new Promise<LarkCardActionCallbackResponse>((resolve) => {
-              timer = setTimeout(() => resolve({ toast: { type: 'info', content: '正在读取详情，请查看当前会话中的详情卡片。' } }), 1200);
+              timer = setTimeout(() => resolve({ toast: { type: 'info', content: detailAction
+                ? '正在读取详情，请查看当前会话中的详情卡片。'
+                : '正在校验模型设置，请查看当前会话中的处理结果。' } }), 1200);
             })]);
           } finally { if (timer) clearTimeout(timer); }
         },

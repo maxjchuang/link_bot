@@ -2042,14 +2042,14 @@ describe('LarkLongConnectionGateway', () => {
       context: { open_chat_id: 'oc_group', open_message_id: 'om_model_card' },
       operator: { open_id: 'ou_1' },
       action: {
-        value: { kind: 'model_select', chatId: 'oc_group', chatType: 'group', topicId: 'omt_topic' },
+        value: { kind: 'model_select', chatId: 'oc_group', chatType: 'group', topicId: 'omt_topic', issuedGroupServiceVersion: 3 },
         form_value: { model: 'gpt-5.6-terra', reasoning: 'medium', serviceTier: 'default' },
       },
     } });
 
     expect(onCardAction).toHaveBeenCalledWith(expect.objectContaining({
       chatId: 'oc_group', chatType: 'group', threadId: 'omt_topic',
-      action: expect.objectContaining({ kind: 'model_select', model: 'gpt-5.6-terra' }),
+      action: expect.objectContaining({ kind: 'model_select', model: 'gpt-5.6-terra', issuedGroupServiceVersion: 3 }),
     }));
   });
 

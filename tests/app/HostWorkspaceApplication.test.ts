@@ -5,6 +5,8 @@ import {createTaskPlatform} from '../../src/app/createTaskPlatform.js';
 import {AppServerConnection} from '../../src/appserver/AppServerConnection.js';
 import {AppServerCodexBackend} from '../../src/appserver/AppServerCodexBackend.js';
 import type {AppServerRuntimeFactory} from '../../src/appserver/AppServerCodexBackend.js';
+import {parseCardActionValue} from '../../src/feishu/FeishuCardActions.js';
+import * as modelCatalog from '../../src/models/CodexModelCatalog.js';
 import {agentIdForApp} from '../../src/security/AgentExecutionIdentity.js';
 import {sampleConfig} from '../helpers/fakes.js';
 import {createTmpDir} from '../helpers/tmp.js';
@@ -14,6 +16,7 @@ describe('host workspace application', () => {
     const root = await createTmpDir(), config = sampleConfig(root);
     config.execution = {mode: 'host-workspace', workspaceRoot: root, ...(adaptive ? {scheduling:'adaptive' as const} : {})};
     config.personalAgent = {enabled: true, ownerUserId: 'ou_owner'};
+    config.allowedUsers.push('ou_owner');
     config.replyPrivacyPrompt = '根据受众判断示例能否公开';
     config.projects = []; config.liveCards.enabled = false;
     config.taskPlatformRollout.enabled = true; config.taskPlatformRollout.conversationScopedTasks = true;
@@ -52,8 +55,11 @@ describe('host workspace application', () => {
       const connection = new AppServerConnection({readable: inbound, writable: outbound, generation});
       return {connection, close: async () => {await connection.close();}};
     };
+    const resolveDetailMessageScope = vi.fn<NonNullable<import('../../src/feishu/FeishuGateway.js').FeishuGateway['resolveDetailMessageScope']>>()
+      .mockResolvedValue({chatId: 'oc_1', chatType: 'group'});
     const app = createTaskPlatform({projectRoot: root, config, codexHomes: {project: join(root, 'codex'), global: join(root, 'codex')},
       gateway: {isDetailReaderMember: async () => false, isGroupBotPresent: async () => true,
+        resolveDetailMessageScope,
         verifyGroupServiceContext: async () => false, sendRenderedMessageToTarget: async () => undefined} as never,
       dependencies: {runtimeFactory: factory, dockerRunner: docker, hostSampler: {sample: async () => ({totalBytes: 100e9, usedBytes: 1e9, managerAndInfrastructureBytes: 1e9, activeTurnPeakReserveBytes: 1e9, readySlotReserveBytes: 0})}}});
     try {
@@ -92,6 +98,34 @@ describe('host workspace application', () => {
       expect(blank.text).toContain(`in task ${task.id}`);
       expect(app.store.getActiveTaskContext(task.id)).toMatchObject({codexThreadId: 'thread-host-3'});
       expect(app.store.getActiveTaskContext(task.id)?.checkpointMemoryId).toBeUndefined();
+      const catalog = vi.spyOn(modelCatalog, 'readCodexModelCatalog').mockResolvedValueOnce({
+        kind: 'available',
+        models: [{slug: 'gpt-6.2-sol', displayName: 'GPT 6.2 Sol', priority: 1, supportedReasoningLevels: ['medium']}],
+      });
+      const card = await app.controller.handleMessage({...ownerCommand, messageId: 'show-model', text: '/model'});
+      catalog.mockRestore();
+      const rendered = card.rendered?.preferred;
+      expect(rendered?.kind).toBe('card');
+      if (rendered?.kind !== 'card') throw Error('Expected a model selector');
+      const payload = rendered.payload as {
+        body: {elements: Array<{elements?: Array<{behaviors?: Array<{value: unknown}>}>}>};
+      };
+      const value = payload.body.elements[1]?.elements?.flatMap(element => element.behaviors ?? [])[0]?.value;
+      const selection = parseCardActionValue(value, {model: 'gpt-6.2-sol', reasoning: 'medium', serviceTier: 'default'});
+      expect(selection?.action).toMatchObject({kind: 'model_select', issuedGroupServiceVersion: 1});
+      if (selection?.action.kind !== 'model_select') throw Error('Expected a model selection');
+      const callback = {...selection, action: selection.action, messageId: 'om_model_card', userId: 'ou_owner'};
+      for (const rejected of [
+        {...callback, userId: 'ou_member'},
+        {...callback, chatId: 'oc_other'},
+        {...callback, action: {...callback.action, issuedGroupServiceVersion: undefined}},
+        {...callback, action: {...callback.action, issuedGroupServiceVersion: 2}},
+        {...callback, threadId: 'omt_other'},
+      ]) {
+        await expect(app.controller.handleCardAction(rejected)).resolves.toMatchObject({text: expect.stringContaining('重新发送 /model')});
+      }
+      expect(app.store.getTask(task.id)?.executionProfile?.effective.model).toBe('ark-code-latest');
+      await expect(app.controller.handleCardAction(callback)).resolves.toMatchObject({text: expect.stringContaining('gpt-6.2-sol')});
       await app.controller.handleMessage(admitted!);
       expect(app.store.listTasks()).toHaveLength(1);
       expect(app.store.listTasks()[0]).toMatchObject({mode: 'chat', runtimeMode: 'host-workspace', ownerUserId: 'ou_owner'});
@@ -101,7 +135,7 @@ describe('host workspace application', () => {
       expect(JSON.stringify(requests.find(request => request.method === 'turn/start')!.params.input))
         .toContain(config.replyPrivacyPrompt);
       expect(requests.find(request => request.method === 'turn/start')!.params)
-        .toMatchObject({threadId: 'thread-host-3', model: 'ark-code-latest'});
+        .toMatchObject({threadId: 'thread-host-3', model: 'gpt-6.2-sol', effort: 'medium'});
       await expect(app.controller.handleMessage({...ownerCommand, messageId: 'new-during-turn'})).rejects.toThrow('正在执行');
       expect(JSON.stringify(params.dynamicTools)).toContain('artifact_publish');
       expect(JSON.stringify(params.dynamicTools).includes('host_execution_acquire')).toBe(adaptive);
@@ -109,6 +143,10 @@ describe('host workspace application', () => {
       const reply = await app.controller.handleMessage({chatId: 'oc_1', chatType: 'group', userId: 'ou_owner', wasMentioned: true, text: '/project switch old'});
       expect(reply.text).toContain('不再需要');
       expect(docker.run).not.toHaveBeenCalled();
+      const grant = {agentId: agentIdForApp(config.feishu.appId), chatId: 'oc_1', ownerUserId: 'ou_owner', source: 'owner' as const, updatedAt: 'now'};
+      app.store.applyGroupServiceTransition({...grant, status: 'revoked', eventId: 'disable', expectedVersion: 1, occurredAt: 2});
+      app.store.applyGroupServiceTransition({...grant, status: 'enabled', eventId: 're-enable', expectedVersion: 2, occurredAt: 3});
+      await expect(app.controller.handleCardAction(callback)).resolves.toMatchObject({text: expect.stringContaining('重新发送 /model')});
     } finally {await app.close();}
   });
 });

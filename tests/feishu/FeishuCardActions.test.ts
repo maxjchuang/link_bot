@@ -25,7 +25,7 @@ describe('task platform card actions', () => {
   it('parses model, reasoning, and Fast mode from the execution profile form', () => {
     expect(parseCardActionValue({
       kind: 'model_select', chatId: 'oc_1', chatType: 'group',
-    }, { model: 'gpt-5.6-sol', reasoning: 'high', serviceTier: 'fast' })).toEqual({
+    }, { model: 'gpt-5.6-sol', reasoning: 'high', serviceTier: 'fast', issuedGroupServiceVersion: 1 })).toEqual({
       chatId: 'oc_1', chatType: 'group',
       action: { kind: 'model_select', model: 'gpt-5.6-sol', reasoning: 'high', serviceTier: 'fast' },
     });

@@ -13,6 +13,7 @@ export interface RenderModelSelectorCardInput {
   chatId: string;
   chatType: ChatType;
   topicId?: string;
+  issuedGroupServiceVersion?: number;
   projectId?: string;
   current?: ModelSelectorSnapshot;
   saved?: SavedModelSelection;
@@ -126,6 +127,8 @@ export function renderModelSelectorCard(
           chatId: input.chatId,
           chatType: input.chatType,
           ...(input.topicId ? { topicId: input.topicId } : {}),
+          ...(input.chatType === 'group' && input.issuedGroupServiceVersion !== undefined
+            ? { issuedGroupServiceVersion: input.issuedGroupServiceVersion } : {}),
         },
       },
     ],

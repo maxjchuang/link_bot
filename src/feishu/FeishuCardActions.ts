@@ -8,6 +8,7 @@ export interface ModelSelectCardAction {
   model: string;
   reasoning?: string;
   serviceTier?: 'default' | 'fast';
+  issuedGroupServiceVersion?: number;
 }
 
 export interface ProjectSelectCardAction {
@@ -136,6 +137,7 @@ export function parseCardActionValue(
     const reasoning = readString(form?.reasoning) ?? readString(value.reasoning);
     const rawTier = readString(form?.serviceTier) ?? readString(value.serviceTier);
     const serviceTier = rawTier === 'fast' ? 'fast' : rawTier === 'default' ? 'default' : undefined;
+    const version = value.issuedGroupServiceVersion;
     return {
       chatId: value.chatId,
       chatType,
@@ -143,6 +145,8 @@ export function parseCardActionValue(
         kind: 'model_select', model,
         ...(reasoning ? { reasoning } : {}),
         ...(serviceTier ? { serviceTier } : {}),
+        ...(chatType === 'group' && typeof version === 'number' && Number.isSafeInteger(version) && version > 0
+          ? { issuedGroupServiceVersion: version } : {}),
       },
     };
   }

@@ -2,7 +2,7 @@ import type { ProjectConfig } from '../domain/types.js';
 import type { IncomingResourceDescriptor } from '../media/MediaTypes.js';
 import type { CodexModelCatalog } from '../models/CodexModelCatalog.js';
 import type { CodexServiceTier,ExecutionProfile } from '../tasks/ExecutionProfile.js';
-import type { FeishuIncomingCardAction } from './FeishuCardActions.js';
+import type { FeishuIncomingCardAction, ModelSelectCardAction } from './FeishuCardActions.js';
 import type { FeishuIncomingMessage,FeishuOutgoingReply } from './FeishuGateway.js';
 import { renderModelSelectorCard } from './ModelSelectorCard.js';
 import { renderDiskCleanupConfirmationCard,renderTaskConfirmationCard } from './TaskPlatformCards.js';
@@ -86,6 +86,7 @@ export class FeishuTaskController {
     private readonly readModelCatalog?: () => Promise<CodexModelCatalog>,
     private readonly detailController?: { handle(input: FeishuIncomingCardAction & { action: import('./FeishuCardActions.js').TurnDetailCardAction }): Promise<FeishuOutgoingReply> },
     private readonly hostWorkspace = false,
+    private readonly authorizeGroupModelCard?: (input: FeishuIncomingCardAction & { action: ModelSelectCardAction }) => Promise<number | undefined>,
   ) {}
 
   async handleMessage(message: FeishuIncomingMessage): Promise<FeishuOutgoingReply> {
@@ -212,6 +213,7 @@ export class FeishuTaskController {
               chatId: actor.chatId,
               chatType: actor.chatType,
               ...(actor.topicId ? { topicId: actor.topicId } : {}),
+              issuedGroupServiceVersion: actor.groupServiceVersion,
               current,
               clientVersion: catalog.clientVersion,
               fetchedAt: catalog.fetchedAt,
@@ -280,6 +282,11 @@ export class FeishuTaskController {
     const action = input.action;
     if (action.kind === 'turn_detail') return this.detailController?.handle({ ...input, action }) ?? { text: '详情功能当前未启用。' };
     if (action.kind === 'model_select') {
+      if (actor.chatType === 'group' && this.authorizeGroupModelCard) {
+        const version = await this.authorizeGroupModelCard({ ...input, action });
+        if (version === undefined) return { text: '无法确认这张群聊模型卡片仍有效，请在当前会话重新发送 /model。' };
+        actor.groupServiceVersion = version;
+      }
       return { text: await this.operations.model({
         ...actor, model: action.model, reasoningEffort: action.reasoning, serviceTier: action.serviceTier,
       }) };

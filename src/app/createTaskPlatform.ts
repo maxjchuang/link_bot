@@ -9,6 +9,7 @@ import {agentIdForApp, resolveAgentExecutionIdentity, resolveTaskExecutionOwner}
 import {GroupService} from '../security/GroupService.js';
 import {PersonalAgentAdmission} from '../security/PersonalAgentAdmission.js';
 import {assertPersonalAgentWorkCurrent} from '../security/PersonalAgentWorkFence.js';
+import {isAuthorizedChat} from '../security/guards.js';
 import type {GroupLifecycleEvent} from '../security/GroupServiceTypes.js';
 import type { AppServerRuntimeFactory } from '../appserver/AppServerCodexBackend.js';
 import { AppServerCodexBackend, createStdioRuntime } from '../appserver/AppServerCodexBackend.js';
@@ -894,6 +895,22 @@ export function createTaskPlatform(input: CreateTaskPlatformInput): TaskPlatform
               payload: { kind: 'turn_detail_artifact', request } });
           } } : undefined, turnDetails.telemetry, turnDetails.audit, authorizeDetailIdentity) : undefined,
       host,
+      input.config.personalAgent?.enabled ? async ({ action, chatId, chatType, userId, messageId, threadId }) => {
+        const owner = input.config.personalAgent?.ownerUserId;
+        const issuedVersion = action.issuedGroupServiceVersion;
+        if (!input.config.personalAgent?.enabled || !owner || userId !== owner || !messageId || issuedVersion === undefined
+          || !isAuthorizedChat(input.config, { chatId, chatType })) return undefined;
+        const agentId = agentIdForApp(input.config.feishu.appId);
+        const grant = store.getGroupService(agentId, chatId);
+        if (grant?.status !== 'enabled' || grant.ownerUserId !== owner || grant.version !== issuedVersion) return undefined;
+        const scope = await input.gateway.resolveDetailMessageScope?.(messageId).catch(() => undefined);
+        if (scope?.chatType !== 'group' || scope.chatId !== chatId || scope.topicId !== threadId) return undefined;
+        const current = store.getGroupService(agentId, chatId);
+        if (current?.status === 'enabled' && current.ownerUserId === owner && current.version === grant.version) {
+          return current.version;
+        }
+        return undefined;
+      } : undefined,
     ),
     store,
     diskMaintenance: taskDiskCleanup,
