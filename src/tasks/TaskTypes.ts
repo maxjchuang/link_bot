@@ -133,6 +133,7 @@ export interface TaskMembershipRecord {
 
 export interface TaskContextRecord {
   hostSchedulingToolRevision?: number;
+  executionProfile?: TaskExecutionProfileState;
   id: string;
   taskId: string;
   codexThreadId: string;

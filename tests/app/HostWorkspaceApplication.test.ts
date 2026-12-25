@@ -22,6 +22,8 @@ describe('host workspace application', () => {
     config.media = {enabled: true, storageRoot: join(root, 'media'), maxImagesPerTurn: 8, maxFilesPerTurn: 10,
       maxImageBytes: 100000, maxFileBytes: 100000, maxTotalBytesPerTurn: 1000000, pendingGroupAttachmentTtlMs: 300000, retentionHours: 24};
     const requests: {method: string; params: Record<string, unknown>}[] = [];
+    let nextThread = 0;
+    let failNextThread = false;
     const docker = {run: vi.fn(async () => {throw Error('Docker must not run');})};
     const factory: AppServerRuntimeFactory = async (input, generation) => {
       expect(input.cwd).toBe(root);
@@ -34,9 +36,15 @@ describe('host workspace application', () => {
           const request = JSON.parse(buffer.slice(0, index)); buffer = buffer.slice(index + 1);
           if (!request.method || request.id === undefined) continue;
           requests.push(request);
+          if (request.method === 'thread/start' && failNextThread) {
+            failNextThread = false;
+            queueMicrotask(() => inbound.write(JSON.stringify({id: request.id, error: {code: -32000, message: 'start failed'}}) + '\n'));
+            continue;
+          }
           const result = request.method === 'initialize' ? {serverVersion: 'test'}
-            : request.method === 'thread/start' ? {thread: {id: 'thread-host'}}
-            : request.method === 'thread/read' ? {thread: {id: 'thread-host', turns: []}}
+            : request.method === 'thread/start' ? {thread: {id: `thread-host-${++nextThread}`}}
+            : request.method === 'thread/resume' ? {thread: {id: request.params.threadId}}
+            : request.method === 'thread/read' ? {thread: {id: request.params.threadId, turns: []}}
             : request.method === 'turn/start' ? {turn: {id: 'turn-host'}} : {};
           queueMicrotask(() => inbound.write(JSON.stringify({id: request.id, result}) + '\n'));
         }
@@ -61,13 +69,40 @@ describe('host workspace application', () => {
       const admitted = await app.admitPersonalMessage!({...message, groupUserEvent: true});
       expect(admitted?.groupServiceVersion).toBe(1);
       expect(await app.admitPersonalMessage!(admitted!)).toEqual(admitted);
+      const ownerCommand = {...admitted!, userId: 'ou_owner', messageId: 'new-initial', text: '/new'};
+      await app.controller.handleMessage(ownerCommand);
+      const task = app.store.listTasks()[0]!;
+      const previous = app.store.getActiveTaskContext(task.id)!;
+      const oldProfile = task.executionProfile!;
+      config.codex.executionProfiles.worker = {...config.codex.executionProfiles.worker, model: 'ark-code-latest'};
+      failNextThread = true;
+      await expect(app.controller.handleMessage({...ownerCommand, messageId: 'failed-context'})).rejects.toThrow('start failed');
+      expect(app.store.getActiveTaskContext(task.id)).toEqual(previous);
+      expect(app.store.getTask(task.id)?.executionProfile).toEqual(oldProfile);
+      const rotated = await app.controller.handleMessage({...ownerCommand, messageId: 'new-context'});
+      expect(rotated.text).toContain(`in task ${task.id}`);
+      const next = app.store.getActiveTaskContext(task.id)!;
+      expect(next).toMatchObject({codexThreadId: 'thread-host-2', checkpointMemoryId: expect.any(String)});
+      expect(next.hostSchedulingToolRevision).toBe(adaptive ? 1 : undefined);
+      expect(app.store.getTaskContext(previous.id)).toMatchObject({state: 'archived', executionProfile: oldProfile});
+      expect(requests.filter(request => request.method === 'thread/start').at(-1)!.params.model).toBe('ark-code-latest');
+      await app.controller.handleMessage({...ownerCommand, messageId: 'restore-context', text: `/use-context ${previous.id}`});
+      expect(app.store.getTask(task.id)).toMatchObject({codexThreadId: previous.codexThreadId, executionProfile: oldProfile});
+      const blank = await app.controller.handleMessage({...ownerCommand, messageId: 'blank-context', text: '/new --blank'});
+      expect(blank.text).toContain(`in task ${task.id}`);
+      expect(app.store.getActiveTaskContext(task.id)).toMatchObject({codexThreadId: 'thread-host-3'});
+      expect(app.store.getActiveTaskContext(task.id)?.checkpointMemoryId).toBeUndefined();
       await app.controller.handleMessage(admitted!);
+      expect(app.store.listTasks()).toHaveLength(1);
       expect(app.store.listTasks()[0]).toMatchObject({mode: 'chat', runtimeMode: 'host-workspace', ownerUserId: 'ou_owner'});
       expect(app.store.listTasks()[0].projectId).toBeUndefined();
       const params = requests.find(request => request.method === 'thread/start')!.params;
       expect(params).toMatchObject({cwd: root, sandbox: 'danger-full-access', approvalPolicy: 'never'});
       expect(JSON.stringify(requests.find(request => request.method === 'turn/start')!.params.input))
         .toContain(config.replyPrivacyPrompt);
+      expect(requests.find(request => request.method === 'turn/start')!.params)
+        .toMatchObject({threadId: 'thread-host-3', model: 'ark-code-latest'});
+      await expect(app.controller.handleMessage({...ownerCommand, messageId: 'new-during-turn'})).rejects.toThrow('正在执行');
       expect(JSON.stringify(params.dynamicTools)).toContain('artifact_publish');
       expect(JSON.stringify(params.dynamicTools).includes('host_execution_acquire')).toBe(adaptive);
       expect(JSON.stringify(params.dynamicTools)).not.toMatch(/project_|\/workspace\//);

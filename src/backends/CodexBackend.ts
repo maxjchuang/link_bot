@@ -76,8 +76,8 @@ export interface InterruptTurnInput {
   taskId: string;
 }
 
-export interface CreateContextInput { taskId: string }
-export interface ResumeContextInput { taskId: string; threadId: string }
+export interface CreateContextInput { taskId: string; executionProfile?: ExecutionProfile }
+export interface ResumeContextInput extends CreateContextInput { threadId: string }
 export interface ArchiveContextInput extends ResumeContextInput {}
 export interface CompactContextInput { taskId: string }
 

@@ -108,7 +108,10 @@ export class AppServerCodexBackend implements CodexBackend {
 
   async createContext(input: CreateContextInput): Promise<BackendContext> {
     const task = this.requireIdleTask(input.taskId);
-    const response = requireRecord(await task.runtime.connection.request('thread/start', task.threadParams), 'thread/start response');
+    const response = requireRecord(await task.runtime.connection.request('thread/start', {
+      ...task.threadParams,
+      ...threadParamsFromProfile(input.executionProfile),
+    }), 'thread/start response');
     const thread = requireRecord(response.thread, 'thread/start thread');
     task.threadId = requireString(thread.id, 'thread/start thread id');
     return { taskId: input.taskId, threadId: task.threadId };
@@ -119,6 +122,7 @@ export class AppServerCodexBackend implements CodexBackend {
     const { dynamicTools: _startOnlyDynamicTools, ...resumeParams } = task.threadParams;
     const response = requireRecord(await task.runtime.connection.request('thread/resume', {
       ...resumeParams,
+      ...threadParamsFromProfile(input.executionProfile),
       threadId: input.threadId,
     }), 'thread/resume response');
     const thread = requireRecord(response.thread, 'thread/resume thread');

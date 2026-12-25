@@ -830,16 +830,33 @@ export class TaskPlatformService implements TaskControlOperations {
   }
 
   private async createChatTask(
-    input: TaskActorContext,
+    input: TaskActorContext & { blank?: boolean },
     fixedExecutionProfile?: ReturnType<typeof completeExecutionProfile>,
-  ): Promise<{ taskId: string }> {
+  ): Promise<{ taskId: string; contextId?: string }> {
     const result = await this.conversationTasks.getOrCreate({ ...input, mode: 'chat', runtimeMode: this.config.execution ? 'host-workspace' : 'user-sandbox' });
     if (this.config.execution && result.task.runtimeMode !== 'host-workspace') throw Error('此会话需要先完成宿主机迁移，原任务及历史已保留。');
     if (taskMode(result.task) !== 'chat') throw new Error('This topic is already bound to a project.');
     this.conversationTasks.authorize(result.task.id, input.userId, 'context', input.groupServiceVersion);
-    await this.store.withTaskLock(result.task.id, async () => {
+    const contextId = await this.store.withTaskLock(result.task.id, async () => {
       let task = this.store.getTask(result.task.id)!;
-      if (task.codexThreadId) return;
+      const configured = fixedExecutionProfile
+        ?? completeExecutionProfile(this.config.codex.executionProfiles.worker, undefined, 'worker-default');
+      if (task.codexThreadId) {
+        if (task.runtimeMode !== 'host-workspace') return;
+        if (!this.contextsService) throw new Error('Task contexts are not enabled.');
+        if (task.activeTurnId || this.store.listTurnsByTask(task.id).some(turn => !isTerminal(turn))) {
+          throw new Error('当前会话有任务正在执行，请等它结束后再使用 /new。');
+        }
+        if (task.runtimeState !== 'hot') await this.resumeLocked(input);
+        const context = await this.contextsService.createNewLocked({
+          taskId: task.id, createdBy: input.userId, blank: input.blank,
+          executionProfile: configured,
+          ...(this.media?.enabled() ? { mediaToolRevision: MEDIA_TOOL_REVISION } : {}),
+          projectBindingToolRevision: this.bindingToolRevision(),
+          ...(this.config.execution?.scheduling === 'adaptive' ? { hostSchedulingToolRevision: 1 } : {}),
+        });
+        return context.id;
+      }
       if (task.activeTurnId || !['warm', 'failed', 'archived'].includes(task.runtimeState)) {
         throw new Error('Chat task cannot start from its current state.');
       }
@@ -849,8 +866,6 @@ export class TaskPlatformService implements TaskControlOperations {
         task = withoutRuntime;
       }
       const now = this.clock().toISOString();
-      const configured = fixedExecutionProfile
-        ?? completeExecutionProfile(this.config.codex.executionProfiles.worker, undefined, 'worker-default');
       await this.startTaskRuntime({
         ...task, runtimeState: 'provisioning', model: configured.model,
         reasoningEffort: configured.reasoningEffort,
@@ -858,7 +873,7 @@ export class TaskPlatformService implements TaskControlOperations {
         updatedAt: now,
       }, undefined, input);
     });
-    return { taskId: result.task.id };
+    return { taskId: result.task.id, ...(contextId ? { contextId } : {}) };
   }
 
   async projectSwitchStatus(input: TaskActorContext): Promise<string> {

@@ -1,7 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { CodexBackend } from '../backends/CodexBackend.js';
 import type { SqliteStateStore } from '../state/SqliteStateStore.js';
-import type { TaskContextRecord } from '../tasks/TaskTypes.js';
+import type { TaskContextRecord, TaskRecord } from '../tasks/TaskTypes.js';
+import { taskExecutionProfile, type SourcedExecutionProfile, type TaskExecutionProfileState } from '../tasks/ExecutionProfile.js';
+
+interface NewContextInput {
+  taskId: string;
+  createdBy: string;
+  blank?: boolean;
+  mediaToolRevision?: number;
+  projectBindingToolRevision?: number;
+  hostSchedulingToolRevision?: number;
+  executionProfile?: SourcedExecutionProfile;
+}
 
 export interface ContextCheckpointWriter {
   create(input: { taskId: string; context: TaskContextRecord; createdBy: string }): Promise<{ memoryId: string } | undefined>;
@@ -15,7 +26,7 @@ export class TaskContextService {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  async createNew(input: { taskId: string; createdBy: string; blank?: boolean; mediaToolRevision?: number; projectBindingToolRevision?: number }): Promise<TaskContextRecord> {
+  async createNew(input: NewContextInput): Promise<TaskContextRecord> {
     return this.store.withTaskLock(input.taskId, async () => this.createNewLocked(input));
   }
 
@@ -56,19 +67,26 @@ export class TaskContextService {
 
   async use(input: { taskId: string; contextId: string }): Promise<TaskContextRecord> {
     return this.store.withTaskLock(input.taskId, async () => {
-      this.requireIdleTask(input.taskId);
+      const task = this.requireIdleTask(input.taskId);
       const selected = this.store.getTaskContext(input.contextId);
       if (!selected || selected.taskId !== input.taskId) throw new Error('Task context not found.');
       const previous = this.store.getActiveTaskContext(input.taskId);
       if (previous?.id === selected.id) return previous;
       const resumeContext = requireOperation(this.backend.resumeContext, 'resumeContext');
-      const opened = await resumeContext.call(this.backend, { taskId: input.taskId, threadId: selected.codexThreadId });
+      const profile = taskExecutionProfile(task);
+      const opened = await resumeContext.call(this.backend, {
+        taskId: input.taskId, threadId: selected.codexThreadId,
+        ...(selected.executionProfile ? { executionProfile: selected.executionProfile.configured } : {}),
+      });
       const now = this.clock().toISOString();
       const active = { ...selected, codexThreadId: opened.threadId, state: 'active' as const, archivedAt: undefined, updatedAt: now };
       try {
-        this.store.activateTaskContext(active);
+        this.activate(active, previous, profile);
       } catch (error) {
-        if (previous) await resumeContext.call(this.backend, { taskId: input.taskId, threadId: previous.codexThreadId }).catch(() => undefined);
+        if (previous) await resumeContext.call(this.backend, {
+          taskId: input.taskId, threadId: previous.codexThreadId,
+          ...(selected.executionProfile ? { executionProfile: profile.configured } : {}),
+        }).catch(() => undefined);
         throw error;
       }
       if (previous) {
@@ -126,23 +144,28 @@ export class TaskContextService {
     return recovered;
   }
 
-  private requireIdleTask(taskId: string): void {
+  private requireIdleTask(taskId: string): TaskRecord {
     const task = this.store.getTask(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     if (task.activeTurnId || this.store.listTurnsByTask(taskId).some((turn) => !isTerminal(turn.state))) {
       throw new Error('Cannot change context while a turn is active.');
     }
     if (task.runtimeState !== 'hot') throw new Error('Task must be hot to change context.');
+    return task;
   }
 
-  private async createNewLocked(input: { taskId: string; createdBy: string; blank?: boolean; mediaToolRevision?: number; projectBindingToolRevision?: number }): Promise<TaskContextRecord> {
-    this.requireIdleTask(input.taskId);
+  /** Caller holds the task lock. */
+  async createNewLocked(input: NewContextInput): Promise<TaskContextRecord> {
+    const task = this.requireIdleTask(input.taskId);
     const previous = this.store.getActiveTaskContext(input.taskId);
     const checkpoint = !input.blank && previous
       ? await this.checkpoints?.create({ taskId: input.taskId, context: previous, createdBy: input.createdBy })
       : undefined;
     const createContext = requireOperation(this.backend.createContext, 'createContext');
-    const opened = await createContext.call(this.backend, { taskId: input.taskId });
+    const opened = await createContext.call(this.backend, {
+      taskId: input.taskId,
+      ...(input.executionProfile ? { executionProfile: input.executionProfile } : {}),
+    });
     const now = this.clock().toISOString();
     const context: TaskContextRecord = {
       id: `context_${randomUUID()}`,
@@ -152,20 +175,49 @@ export class TaskContextService {
       ...(checkpoint ? { checkpointMemoryId: checkpoint.memoryId } : {}),
       ...(input.mediaToolRevision ? { mediaToolRevision: input.mediaToolRevision } : {}),
       ...(input.projectBindingToolRevision ? { projectBindingToolRevision: input.projectBindingToolRevision } : {}),
+      ...(input.hostSchedulingToolRevision ? { hostSchedulingToolRevision: input.hostSchedulingToolRevision } : {}),
+      ...(input.executionProfile ? {
+        executionProfile: { configured: input.executionProfile, effective: { ...input.executionProfile, confirmedAt: now } },
+      } : {}),
       createdBy: input.createdBy,
       createdAt: now,
       updatedAt: now,
     };
     try {
-      this.store.activateTaskContext(context);
+      this.activate(context, previous, taskExecutionProfile(task));
     } catch (error) {
-      if (previous) await this.backend.resumeContext?.({ taskId: input.taskId, threadId: previous.codexThreadId }).catch(() => undefined);
+      if (previous) await this.backend.resumeContext?.({
+        taskId: input.taskId, threadId: previous.codexThreadId,
+        ...(input.executionProfile ? { executionProfile: taskExecutionProfile(task).configured } : {}),
+      }).catch(() => undefined);
       throw error;
     }
     if (previous) {
       await this.backend.archiveContext?.({ taskId: input.taskId, threadId: previous.codexThreadId }).catch(() => undefined);
     }
     return context;
+  }
+
+  private activate(
+    context: TaskContextRecord,
+    previous: TaskContextRecord | undefined,
+    previousProfile: TaskExecutionProfileState,
+  ): void {
+    const profile = context.executionProfile;
+    if (!profile) {
+      this.store.activateTaskContext(context);
+      return;
+    }
+    this.store.db.transaction(() => {
+      if (previous) this.store.saveTaskContext({ ...previous, executionProfile: previousProfile });
+      this.store.activateTaskContext(context);
+      this.store.updateTask(context.taskId, task => ({
+        ...task,
+        model: profile.configured.model,
+        reasoningEffort: profile.configured.reasoningEffort,
+        executionProfile: profile,
+      }));
+    })();
   }
 }
 
